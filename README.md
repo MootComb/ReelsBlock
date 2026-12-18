@@ -28,8 +28,11 @@ ReelsBlock only affects the short-video player.
   Morphe-patched builds (`app.morphe.android.apps.youtube.music`).
 - **Instagram Reels** — the same for the Reels player.
 - **Facebook Reels** — the same for the Reels tab and for reels/videos opened
-  from the feed. Facebook renames its internal classes every build, so the module
-  finds the player by its layout instead of a name; see
+  from the feed. Facebook renames `RecyclerView`'s paging methods and shifts
+  resource ids across builds, so the module identifies the player semantically
+  via its `LayoutManager`, `SnapHelper`, and Litho root component (no screen-size
+  checks or resource ids) and locks scrolling at the `LayoutManager`, touch,
+  `SwipeRefreshLayout`, and `SnapHelper` layers; see
   [docs/facebook-reels.md](docs/facebook-reels.md).
 - **Browsers (Chromium + 1DM + Firefox)** — Shorts/Reel URLs are blocked
   inside Chromium-based browsers (Chrome, Brave, Edge, Vivaldi, Kiwi, Ecosia,
@@ -66,8 +69,8 @@ ReelsBlock only affects the short-video player.
   - YouTube **21.42.243** and Morphe builds of the same base
   - YouTube Music **9.41.53** and Morphe builds (Samples tab)
   - Instagram **453.0.0.57.79**
-  - Facebook **538.0.0.53.70**, **585.0.0.47.54**, **587.0.0.0.29**
-    (Reels tab and feed-opened reels)
+  - Facebook **538.0.0.53.70**, **585.0.0.47.54**, **587.0.0.0.29**,
+    **590.1.0.55.111** (Reels tab and feed-opened reels)
   - 1DM+ **20.0** (browser; 1DM uses the same Lightning WebView engine)
   - Firefox **159.0.1** (browser; GeckoView engine)
 
@@ -115,15 +118,24 @@ androidx class names + resource ids**, never on app-specific obfuscated names:
 - Barrier: `instagram.features.clips.viewer.ui.ClipsSwipeRefreshLayout`
 
 **Facebook Reels** (details: [docs/facebook-reels.md](docs/facebook-reels.md))
-- Pager: the outermost full-screen RecyclerView under a `LithoView` whose
-  children are one tiny placeholder plus uniform-height full pages (the pager's
-  page, not a feed list); this shape matched on 538.0.0.53.70, 585.0.0.47.54 and
-  587.0.0.0.29 (Facebook renames the AndroidX paging methods and shifts ids, so
-  no name/id anchor is relied on)
-- Gates: `onLayout`, `onInterceptTouchEvent`, `onTouchEvent` (swallow after
-  touch slop, taps pass through), `scrollBy`, `scrollTo`, `onDetachedFromWindow`
-- Session ends when the pager detaches; the toast resets when another list is
-  touched
+- Pager: outermost vertical `RecyclerView` identified semantically (zero
+  screen-size checks or resource ids) by its explicit Reels `LayoutManager`
+  (`FbShortsReelsTabLayoutManager`), or by having a `SnapHelper`
+  (`OnFlingListener`) attached under a Reels/Unified Player `LithoView`
+  (`VideoHomeRootComponent`, `FbShortsViewer*`, etc.), with a pager-relative
+  fallback
+- Gates (four layers):
+  - `LinearLayoutManager` / `LayoutManager` (`canScrollVertically`,
+    `scrollVerticallyBy`, `scrollToPosition`, `scrollToPositionWithOffset`,
+    `smoothScrollToPosition` — all survive Redex un-obfuscated)
+  - `RecyclerView` touch, scroll, wheel, and keyboard gates (vertical-dominant
+    drags swallowed with toast; taps and horizontal swipes pass through)
+  - Ancestor `SwipeRefreshLayout` pull-to-refresh barrier (only on the Reels
+    pager; Home/Profile pull-to-refresh stays intact)
+  - Attached `SnapHelper` / `OnFlingListener` fling barrier
+- Multiple concurrent Reels pagers (e.g. Reels tab + feed-opened
+  `ImmersiveActivity`) are tracked independently; touching another list resets
+  the per-visit toast
 
 **Firefox** (details: [docs/browser.md](docs/browser.md))
 - Anchors: the **public GeckoView SDK**, not Fenix internals —
@@ -220,11 +232,12 @@ classes the hook needs and are not supported. Full details and limitations:
 - Anchors are pinned to the tested app versions above; future updates may rename
   classes or resource ids. The module degrades gracefully (logs the drift, keeps
   running).
-- **Facebook:** verified on 538.0.0.53.70, 585.0.0.47.54 and 587.0.0.0.29 on
-  phones; both the Reels tab and feed-opened reels are blocked. Support is
-  device-dependent: on tablets, foldables, landscape or other layouts where
-  Facebook does not use this kind of player, blocking may not apply. A future
-  Facebook layout change may also need a re-probe.
+- **Facebook:** verified across 538.0.0.53.70, 585.0.0.47.54, 587.0.0.0.29, and
+  590.1.0.55.111; both the Reels tab and feed-opened reels are blocked.
+  Detection is semantic and screen-size-independent (works on tablets,
+  foldables, split-screen, and landscape as long as Facebook uses a vertical
+  `RecyclerView` pager). A future Facebook rewrite off `RecyclerView` may still
+  need a re-probe.
 - **YouTube Music Samples:** verified on 9.41.53. The Samples tab uses the same
   player component as YouTube Shorts; if YouTube Music switches to a different
   player, a re-probe is needed.

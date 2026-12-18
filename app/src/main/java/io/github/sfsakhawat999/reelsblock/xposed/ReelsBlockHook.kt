@@ -47,15 +47,27 @@ import java.util.LinkedHashSet
  *      IG renames its own classes every build, so we anchor ONLY on the stable
  *      androidx names + the resource id, and register the pager lazily.
  *
- *  Facebook 538.0.0.53.70 / 585.0.0.47.54 / 587.0.0.0.29 (Redex renames
- *  androidx methods and shifts resource ids between builds):
- *    Reels player = the outermost RecyclerView under a LithoView whose page
- *    child fills the screen. The same pager serves the Reels tab and the
- *    feed-opened ImmersiveActivity player (the tab additionally sits in the
- *    main ViewPager, so a ViewPager ancestor is NOT required).
- *    FB strips paging method names, so only framework overrides are hooked
- *    (layout, touch, scrollBy/scrollTo, detach) and the pager is identified
- *    by shape, never by id or class name.
+ *  Facebook 538.0.0.53.70 / 585.0.0.47.54 / 587.0.0.0.29 / 590.1.0.55.111
+ *  (Redex renames RecyclerView's non-framework methods and shifts resource ids
+ *  between builds, while LinearLayoutManager, SwipeRefreshLayout, and Litho's
+ *  Component.getSimpleName() survive):
+ *    Reels player = an outermost vertical RecyclerView identified semantically
+ *    (zero screen-size or pixel-height checks):
+ *      - explicit Reels LayoutManager (FbShortsReelsTabLayoutManager), OR
+ *      - vertical snapping pager (non-null OnFlingListener / SnapHelper) inside
+ *        a LithoView whose root/child component is VideoHomeRootComponent /
+ *        FbShortsViewer / Reels / UnifiedPlayer / Warion (with a pager-relative
+ *        child-fill fallback if Litho names are ever stripped).
+ *    Blocking operates at four independent layers:
+ *      1. LinearLayoutManager / LayoutManager (canScrollVertically,
+ *         scrollVerticallyBy, smoothScrollToPosition, scrollToPosition,
+ *         scrollToPositionWithOffset — all un-obfuscated),
+ *      2. RecyclerView touch/scroll/key/motion gates (vertical-dominant swipe
+ *         swallow with toast; horizontal swipes and taps pass through),
+ *      3. SwipeRefreshLayout ancestor barrier (no pull-to-refresh cycle),
+ *      4. OnFlingListener / SnapHelper fling barrier.
+ *    Multiple concurrent Reels pagers (e.g. Reels tab + feed-opened
+ *    ImmersiveActivity) are tracked independently.
  *
  *  Chromium browsers (com.android.chrome, com.brave.browser,
  *    com.microsoft.emmx, …) — browser support at the URL layer:
@@ -310,10 +322,21 @@ internal object Engine {
         trackedInner = null
     }
 
-    private fun onBlockedAttempt(target: Target) {
+    private fun onBlockedAttempt(target: Target, fallbackContext: Context? = null) {
         if (!SHOW_TOAST || blockToastShownThisSession) return
         blockToastShownThisSession = true
-        val ctx = appContext ?: return
+        postBlockedToast(target, fallbackContext)
+    }
+
+    private fun postBlockedToast(target: Target, fallbackContext: Context? = null) {
+        val ctx = appContext ?: fallbackContext?.applicationContext ?: fallbackContext
+        if (ctx == null) {
+            log("ReelsBlock: toast skipped (no context)")
+            return
+        }
+        if (appContext == null) {
+            appContext = ctx.applicationContext ?: ctx
+        }
         mainHandler.post {
             runCatching {
                 Toast.makeText(ctx, target.toastText, Toast.LENGTH_SHORT).show()
@@ -451,7 +474,9 @@ internal object Engine {
             hookMethod(m, GateInterceptor { chain ->
                 val unrelated = isBase && chain.thisObject?.javaClass?.name != pagerClass.name
                 if (blockedFor(chain.thisObject) && !unrelated) {
-                    if (toast) onBlockedAttempt(target)
+                    if (toast) {
+                        onBlockedAttempt(target, (chain.thisObject as? android.view.View)?.context)
+                    }
                     blockValue
                 } else {
                     chain.proceed()
@@ -485,102 +510,628 @@ internal object Engine {
     }
 
     // =====================================================================
-    // Facebook — structural anchors (FB strips androidx method names)
+    // Facebook — semantic anchors + multi-layer engine-level blocking
     // =====================================================================
     //
-    // FB 585.0.0.47.54 ships a Redex-rebuilt androidx: the obfuscated
-    // RecyclerView subclass (X.038A) keeps only framework overrides, and all
-    // paging helpers are renamed. We therefore anchor on:
-    //   - androidx RecyclerView framework overrides (onLayout,
-    //     onInterceptTouchEvent, onTouchEvent, scrollBy/scrollTo, detach)
-    //   - the Reels pager's shape: an outermost RecyclerView under a LithoView
-    //     with a full-screen page child. The Reels tab and the feed-opened
-    //     ImmersiveActivity player use the same shape; only the tab has a
-    //     ViewPager ancestor, so that is not part of the check.
+    // Facebook rebuilds AndroidX with Redex, which renames RecyclerView's
+    // non-framework methods and shifts resource ids across builds. However,
+    // AndroidX's LinearLayoutManager / LayoutManager scroll methods
+    // (canScrollVertically, scrollVerticallyBy, scrollToPosition,
+    // scrollToPositionWithOffset, smoothScrollToPosition), SwipeRefreshLayout
+    // framework callbacks, RecyclerView.mLayout, and Litho's
+    // LithoView.getRootComponent() / Component.getSimpleName() all survive.
     //
-    // A session arms when that pager is laid out (and again on first touch),
-    // so even the first swipe is refused. Vertical drags are refused from the
-    // first movement past the touch slop (taps, likes and pausing still pass
-    // through). Touching another list (Home feed, etc.) re-arms the feedback
-    // toast for the next visit.
+    // Identification is semantic and completely screen-size-independent:
+    //   1. Outermost vertical RecyclerView (no RecyclerView ancestor; vertical
+    //      LinearLayoutManager / LayoutManager).
+    //   2. Matches any of:
+    //      - Explicit Reels LayoutManager (e.g. FbShortsReelsTabLayoutManager),
+    //      - Vertical snapping pager (non-null RecyclerView$OnFlingListener /
+    //        SnapHelper) under a Litho surface whose ancestor or child root
+    //        component is the Reels / Unified Video Player
+    //        (VideoHomeRootComponent, FbShortsViewer*, ReelsViewer*, etc.),
+    //      - Version-drift fallback: vertical snapping pager under Litho whose
+    //        children fill the pager's own height (pager-relative, never screen
+    //        height or hardcoded pixels).
+    //
+    // Enforcement uses four layers so no swipe, fling, snap, pull-to-refresh,
+    // keyboard/wheel scroll, or post-settle auto-advance can escape:
+    //   1. LayoutManager lock (canScrollVertically -> false outside measure /
+    //      layout, scrollVerticallyBy -> 0, programmatic scrollTo/smoothScroll
+    //      blocked after initial reel settles),
+    //   2. RecyclerView touch/scroll/key/motion gates (vertical-dominant drags
+    //      swallowed with toast; taps, seekbar scrubs and horizontal tab swipes
+    //      pass through),
+    //   3. Ancestor SwipeRefreshLayout barrier (blocks pull-to-refresh only on
+    //      the Reels pager, leaving Home/Profile pull-to-refresh intact),
+    //   4. Attached OnFlingListener / SnapHelper fling barrier.
+    //
+    // Multiple concurrent Reels pagers (e.g. Reels tab kept alive in
+    // FbMainTabActivity's ViewPager while a feed Reel opens in
+    // ImmersiveActivity) are tracked independently so closing one never
+    // disarms another.
 
     private const val FB_RECYCLER_VIEW_CLASS = "androidx.recyclerview.widget.RecyclerView"
+    private const val FB_LINEAR_LM_CLASS = "androidx.recyclerview.widget.LinearLayoutManager"
+    private const val FB_LITHO_VIEW_CLASS = "com.facebook.litho.LithoView"
+    private const val FB_SWIPE_REFRESH_CLASS = "androidx.swiperefreshlayout.widget.SwipeRefreshLayout"
 
     /**
-     * Reels pager children are real pages (match_parent) or a tiny placeholder
-     * (1px in every observed build; 4px covers a 1dp placeholder on 3x screens).
+     * Grace period after a Reels pager lays out its first real item before
+     * programmatic scrollToPosition / smoothScrollToPosition calls are locked,
+     * so tapping Reel #N in a profile grid still lands on Reel #N. Human
+     * swipes, flings, snaps, and scrollVerticallyBy are blocked immediately.
      */
-    private const val FB_PAGE_PLACEHOLDER_MAX_PX = 4
+    private const val FB_INITIAL_SETTLE_MS = 600L
+
+    private class FbPagerEntry(
+        val pager: WeakReference<android.view.ViewGroup>,
+        var layoutManager: WeakReference<Any>?,
+        var flingListener: WeakReference<Any>?,
+        var refreshLayout: WeakReference<android.view.ViewGroup>?,
+        var firstContentAtMs: Long = 0L,
+        var userInteracted: Boolean = false,
+        var activePointerId: Int = android.view.MotionEvent.INVALID_POINTER_ID,
+        var downX: Float = 0f,
+        var downY: Float = 0f,
+        var swallowGesture: Boolean = false,
+        var toastShown: Boolean = false,
+    )
 
     private var fbRvClass: Class<*>? = null
+    private var fbLlmClass: Class<*>? = null
+    private var fbLmBaseClass: Class<*>? = null
     private var fbLithoViewClass: Class<*>? = null
-    private var fbDownY = 0f
-    private var fbSwallowGesture = false
+    private var fbSrlClass: Class<*>? = null
+
+    private var fbRvLayoutField: Field? = null
+    private var fbRvFlingListenerField: Field? = null
+    private var fbLlmOrientationField: Field? = null
+    private var fbLmCanScrollVertically: Method? = null
+    private var fbLmCanScrollHorizontally: Method? = null
+    private var fbLithoGetRootComponent: Method? = null
+    private var fbComponentGetSimpleName: Method? = null
+
+    private val fbTrackedPagers = ArrayList<FbPagerEntry>()
+    private val fbHookedMethods = LinkedHashSet<Method>()
+
+    /** Re-entrancy guards (UI thread): keep layout/measure identical to stock. */
+    private var fbInLayoutOrMeasureDepth = 0
+    private var fbCheckingOrientation = false
+    private var fbGateTouchDepth = 0
+    private var fbTarget: Target? = null
 
     private fun installFacebookHooks(classLoader: ClassLoader, target: Target) {
+        fbTarget = target
         val rvClass = runCatching { Class.forName(FB_RECYCLER_VIEW_CLASS, false, classLoader) }
             .onFailure { log("ReelsBlock: FB RecyclerView missing: ${it.message}") }
             .getOrNull() ?: return
         fbRvClass = rvClass
-        fbLithoViewClass = runCatching {
-            Class.forName("com.facebook.litho.LithoView", false, classLoader)
-        }.getOrNull()
+        fbLlmClass = runCatching { Class.forName(FB_LINEAR_LM_CLASS, false, classLoader) }
+            .onFailure { log("ReelsBlock: FB LinearLayoutManager missing: ${it.message}") }
+            .getOrNull()
+        fbLmBaseClass = fbLlmClass?.superclass?.takeIf { it != Object::class.java }
+        fbLithoViewClass = runCatching { Class.forName(FB_LITHO_VIEW_CLASS, false, classLoader) }
+            .getOrNull()
+        fbSrlClass = runCatching { Class.forName(FB_SWIPE_REFRESH_CLASS, false, classLoader) }
+            .getOrNull()
 
-        for (name in listOf("onInterceptTouchEvent", "onTouchEvent")) {
-            val m = findDeclaredUpward(rvClass, name, 1)
-            if (m == null) {
-                log("ReelsBlock: FB '$name' not found (version drift)")
-                continue
+        fbResolveReflectionAnchors(rvClass)
+        fbInstallRecyclerViewHooks(rvClass, target)
+        fbLlmClass?.let { fbInstallLayoutManagerHooks(it) }
+        fbSrlClass?.let { fbInstallSwipeRefreshHooks(it) }
+    }
+
+    /** Resolve all structural reflection anchors once (zero obfuscated names). */
+    private fun fbResolveReflectionAnchors(rvClass: Class<*>) {
+        // 1. RecyclerView.mLayout (exact name, or unique field of type LayoutManager)
+        fbRvLayoutField = runCatching { rvClass.getDeclaredField("mLayout") }.getOrNull()
+            ?: fbLmBaseClass?.let { lmBase ->
+                rvClass.declaredFields.filter {
+                    !Modifier.isStatic(it.modifiers) && it.type == lmBase
+                }.singleOrNull()
             }
-            val intercept = name == "onInterceptTouchEvent"
-            hookMethod(m, GateInterceptor { chain -> fbGateTouch(chain, intercept, target) })
+        fbRvLayoutField?.isAccessible = true
+        if (fbRvLayoutField == null) {
+            log("ReelsBlock: FB RecyclerView.mLayout not found (version drift)")
         }
 
-        // Programmatic scrolling of the frozen pager.
-        for (name in listOf("scrollBy", "scrollTo")) {
-            val m = findDeclaredUpward(rvClass, name, 2) ?: continue
-            hookMethod(m, GateInterceptor { chain ->
-                if (isFbTracked(chain.thisObject)) null else chain.proceed()
+        // 2. RecyclerView.mOnFlingListener (exact name, or unique field whose type
+        //    is an abstract non-interface class extending Object with a (int, int) -> boolean method)
+        fbRvFlingListenerField = runCatching { rvClass.getDeclaredField("mOnFlingListener") }
+            .getOrNull()
+            ?: rvClass.declaredFields.filter { f ->
+                !Modifier.isStatic(f.modifiers) && fbLooksLikeOnFlingListenerType(f.type)
+            }.singleOrNull()
+        fbRvFlingListenerField?.isAccessible = true
+        if (fbRvFlingListenerField == null) {
+            log("ReelsBlock: FB RecyclerView.mOnFlingListener not found (version drift)")
+        }
+
+        // 3. LinearLayoutManager.mOrientation (1 = VERTICAL, 0 = HORIZONTAL)
+        fbLlmClass?.let { llm ->
+            fbLlmOrientationField = runCatching { llm.getDeclaredField("mOrientation") }
+                .getOrNull()
+                ?.takeIf { it.type == Int::class.javaPrimitiveType }
+            fbLlmOrientationField?.isAccessible = true
+            fbLmCanScrollVertically = findDeclaredUpward(llm, "canScrollVertically", 0)
+                ?.apply { isAccessible = true }
+            fbLmCanScrollHorizontally = findDeclaredUpward(llm, "canScrollHorizontally", 0)
+                ?.apply { isAccessible = true }
+        }
+
+        // 4. LithoView.getRootComponent() -> Component.getSimpleName()
+        fbLithoViewClass?.let { litho ->
+            val getRoot = findDeclaredUpward(litho, "getRootComponent", 0)
+            if (getRoot != null) {
+                getRoot.isAccessible = true
+                fbLithoGetRootComponent = getRoot
+                fbComponentGetSimpleName = findDeclaredUpward(
+                    getRoot.returnType,
+                    "getSimpleName",
+                    0,
+                )?.apply { isAccessible = true }
+            }
+        }
+    }
+
+    private fun fbLooksLikeOnFlingListenerType(type: Class<*>): Boolean {
+        if (type.isPrimitive || type.isInterface || type.isArray) return false
+        if (!Modifier.isAbstract(type.modifiers)) return false
+        if (type.superclass != Object::class.java) return false
+        val methods = type.declaredMethods.filter { !it.isSynthetic && !it.isBridge }
+        if (methods.size != 1) return false
+        val m = methods[0]
+        return m.returnType == Boolean::class.javaPrimitiveType &&
+            m.parameterCount == 2 &&
+            m.parameterTypes[0] == Int::class.javaPrimitiveType &&
+            m.parameterTypes[1] == Int::class.javaPrimitiveType
+    }
+
+    private fun fbInstallRecyclerViewHooks(rvClass: Class<*>, target: Target) {
+        // Attach -> arm immediately if explicit Reels LayoutManager / SnapHelper is already wired.
+        val attach = findDeclaredUpward(rvClass, "onAttachedToWindow", 0)
+        if (attach != null) {
+            hookMethod(attach, GateInterceptor { chain ->
+                val result = chain.proceed()
+                val v = chain.thisObject as? android.view.ViewGroup
+                if (v != null) fbTryTrackPager(v)
+                result
             })
         }
 
-        // Arm as soon as the pager has been laid out, so even the first swipe
-        // is refused, regardless of the build's class names or resource ids.
+        // Measure / layout: keep canScrollVertically() stock while measuring/laying out
+        // children, and re-evaluate pager detection & content settle after layout.
+        val onMeasure = findDeclaredUpward(rvClass, "onMeasure", 2)
+        if (onMeasure != null) {
+            hookMethod(onMeasure, GateInterceptor { chain ->
+                fbInLayoutOrMeasureDepth++
+                try {
+                    chain.proceed()
+                } finally {
+                    fbInLayoutOrMeasureDepth--
+                }
+            })
+        }
+
         val onLayout = findDeclaredUpward(rvClass, "onLayout", 5)
         if (onLayout != null) {
             hookMethod(onLayout, GateInterceptor { chain ->
-                val result = chain.proceed()
-                val v = chain.thisObject as? android.view.ViewGroup
-                if (v != null && trackedPager?.get() !== v && fbLooksLikeReelPager(v)) {
-                    beginSession(v, includeInner = false)
+                fbInLayoutOrMeasureDepth++
+                val result = try {
+                    chain.proceed()
+                } finally {
+                    fbInLayoutOrMeasureDepth--
                 }
+                val v = chain.thisObject as? android.view.ViewGroup
+                if (v != null) fbOnRecyclerLayout(v)
                 result
             })
         } else {
             log("ReelsBlock: FB onLayout not found (version drift)")
         }
 
-        // Leaving the player (or FB replacing it) ends the visit.
+        // Detach -> disarm only this specific pager (preserves background Reels tab).
         val detach = findDeclaredUpward(rvClass, "onDetachedFromWindow", 0)
         if (detach != null) {
             hookMethod(detach, GateInterceptor { chain ->
                 val v = chain.thisObject
                 val result = chain.proceed()
-                if (v != null && isFbTracked(v)) {
-                    endSession()
-                    fbSwallowGesture = false
-                }
+                if (v != null) fbUntrackPager(v)
                 result
             })
         } else {
             log("ReelsBlock: FB onDetachedFromWindow not found (version drift)")
         }
+
+        // Touch gates: swallow vertical-dominant drags with toast; let taps and
+        // horizontal gestures (seekbar, tab switching) pass through.
+        fbHookTouchOnClass(rvClass, target, logMissing = true)
+
+        // Programmatic scrollBy / scrollTo on the frozen pager.
+        for (name in listOf("scrollBy", "scrollTo")) {
+            val m = findDeclaredUpward(rvClass, name, 2) ?: continue
+            hookMethod(m, GateInterceptor { chain ->
+                if (BLOCKING_ENABLED && fbFindEntryByPager(chain.thisObject) != null) {
+                    null
+                } else {
+                    chain.proceed()
+                }
+            })
+        }
+
+        // Mouse wheel / trackpad scroll on the frozen pager.
+        val genericMotion = findDeclaredUpward(rvClass, "onGenericMotionEvent", 1)
+        if (genericMotion != null) {
+            hookMethod(genericMotion, GateInterceptor { chain ->
+                if (BLOCKING_ENABLED && fbFindEntryByPager(chain.thisObject) != null) {
+                    false
+                } else {
+                    chain.proceed()
+                }
+            })
+        }
+
+        // Hardware keyboard / D-pad paging on the frozen pager (Back, volume, etc. pass through).
+        val dispatchKey = findDeclaredUpward(rvClass, "dispatchKeyEvent", 1)
+        if (dispatchKey != null) {
+            hookMethod(dispatchKey, GateInterceptor { chain ->
+                val entry = if (BLOCKING_ENABLED) fbFindEntryByPager(chain.thisObject) else null
+                val ke = chain.getArg(0) as? android.view.KeyEvent
+                if (entry != null && ke != null && fbIsVerticalNavKey(ke.keyCode)) {
+                    if (ke.action == android.view.KeyEvent.ACTION_DOWN) {
+                        entry.userInteracted = true
+                        fbOnBlockedAttempt(
+                            entry,
+                            target,
+                            (chain.thisObject as? android.view.View)?.context,
+                        )
+                    }
+                    true
+                } else {
+                    chain.proceed()
+                }
+            })
+        }
     }
 
-    private fun isFbTracked(instance: Any?): Boolean =
-        instance != null && trackedPager?.get() === instance
+    private fun fbHookTouchOnClass(clazz: Class<*>, target: Target, logMissing: Boolean) {
+        for (name in listOf("onInterceptTouchEvent", "onTouchEvent")) {
+            val m = findDeclaredUpward(clazz, name, 1)
+            if (m == null) {
+                if (logMissing) log("ReelsBlock: FB '$name' not found (version drift)")
+                continue
+            }
+            if (Modifier.isAbstract(m.modifiers) || !fbHookedMethods.add(m)) continue
+            val intercept = name == "onInterceptTouchEvent"
+            hookMethod(m, GateInterceptor { chain -> fbGateTouch(chain, intercept, target) })
+        }
+    }
+
+    /**
+     * Hook LayoutManager scroll primitives on [lmClass] (initially LinearLayoutManager,
+     * and dynamically on any concrete subclass override discovered at runtime).
+     */
+    private fun fbInstallLayoutManagerHooks(lmClass: Class<*>) {
+        // 1. canScrollVertically() -> false outside measure/layout (blocks touch drag,
+        //    fling, smoothScrollBy, wheel, keyboard, focusSearch, and PagerSnapHelper).
+        findDeclaredUpward(lmClass, "canScrollVertically", 0)?.let { m ->
+            if (!Modifier.isAbstract(m.modifiers) && fbHookedMethods.add(m)) {
+                hookMethod(m, GateInterceptor { chain ->
+                    if (BLOCKING_ENABLED &&
+                        fbInLayoutOrMeasureDepth == 0 &&
+                        !fbCheckingOrientation &&
+                        fbFindEntryByLayoutManager(chain.thisObject) != null
+                    ) {
+                        false
+                    } else {
+                        chain.proceed()
+                    }
+                })
+            }
+        }
+
+        // 2. scrollVerticallyBy(dy, recycler, state) -> 0 (hard engine-level backstop:
+        //    zero pixels of vertical scroll can execute from any path).
+        findDeclaredUpward(lmClass, "scrollVerticallyBy", 3)?.let { m ->
+            if (!Modifier.isAbstract(m.modifiers) && fbHookedMethods.add(m)) {
+                hookMethod(m, GateInterceptor { chain ->
+                    if (BLOCKING_ENABLED &&
+                        fbFindEntryByLayoutManager(chain.thisObject) != null
+                    ) {
+                        0
+                    } else {
+                        chain.proceed()
+                    }
+                })
+            }
+        }
+
+        // 3. Programmatic jumps (auto-advance / next-reel triggers) once the
+        //    initial opened reel has settled.
+        findDeclaredUpward(lmClass, "smoothScrollToPosition", 3)?.let { m ->
+            if (!Modifier.isAbstract(m.modifiers) && fbHookedMethods.add(m)) {
+                hookMethod(m, GateInterceptor { chain ->
+                    val entry = if (BLOCKING_ENABLED) {
+                        fbFindEntryByLayoutManager(chain.thisObject)
+                    } else {
+                        null
+                    }
+                    if (fbIsProgrammaticScrollLocked(entry)) null else chain.proceed()
+                })
+            }
+        }
+        findDeclaredUpward(lmClass, "scrollToPosition", 1)?.let { m ->
+            if (!Modifier.isAbstract(m.modifiers) && fbHookedMethods.add(m)) {
+                hookMethod(m, GateInterceptor { chain ->
+                    val entry = if (BLOCKING_ENABLED) {
+                        fbFindEntryByLayoutManager(chain.thisObject)
+                    } else {
+                        null
+                    }
+                    if (fbIsProgrammaticScrollLocked(entry)) null else chain.proceed()
+                })
+            }
+        }
+        findDeclaredUpward(lmClass, "scrollToPositionWithOffset", 2)?.let { m ->
+            if (!Modifier.isAbstract(m.modifiers) && fbHookedMethods.add(m)) {
+                hookMethod(m, GateInterceptor { chain ->
+                    val entry = if (BLOCKING_ENABLED) {
+                        fbFindEntryByLayoutManager(chain.thisObject)
+                    } else {
+                        null
+                    }
+                    if (fbIsProgrammaticScrollLocked(entry)) null else chain.proceed()
+                })
+            }
+        }
+    }
+
+    /** Hook the SnapHelper / OnFlingListener's (int, int) -> boolean fling handler. */
+    private fun fbEnsureFlingListenerHooked(listener: Any) {
+        val m = fbFindOnFlingMethod(listener.javaClass) ?: return
+        if (!fbHookedMethods.add(m)) return
+        hookMethod(m, GateInterceptor { chain ->
+            if (BLOCKING_ENABLED && fbFindEntryByFlingListener(chain.thisObject) != null) {
+                true // consumed: refuse snap fling
+            } else {
+                chain.proceed()
+            }
+        })
+    }
+
+    private fun fbFindOnFlingMethod(clazz: Class<*>): Method? {
+        var c: Class<*>? = clazz
+        while (c != null && c != Object::class.java) {
+            val found = c.declaredMethods.firstOrNull { m ->
+                !m.isSynthetic && !m.isBridge &&
+                    !Modifier.isStatic(m.modifiers) &&
+                    !Modifier.isAbstract(m.modifiers) &&
+                    m.returnType == Boolean::class.javaPrimitiveType &&
+                    m.parameterCount == 2 &&
+                    m.parameterTypes[0] == Int::class.javaPrimitiveType &&
+                    m.parameterTypes[1] == Int::class.javaPrimitiveType
+            }
+            if (found != null) return found
+            c = c.superclass
+        }
+        return null
+    }
+
+    /**
+     * Block pull-to-refresh ONLY on SwipeRefreshLayout ancestors of a tracked
+     * Reels pager (Home feed, Profile, Groups, Notifications stay untouched).
+     */
+    private fun fbInstallSwipeRefreshHooks(srlClass: Class<*>) {
+        for (name in listOf("onInterceptTouchEvent", "onTouchEvent")) {
+            val m = findDeclaredUpward(srlClass, name, 1) ?: continue
+            hookMethod(m, GateInterceptor { chain ->
+                if (BLOCKING_ENABLED && fbIsTrackedRefreshLayout(chain.thisObject)) {
+                    false
+                } else {
+                    chain.proceed()
+                }
+            })
+        }
+        val nestedStart = findDeclaredUpward(srlClass, "onStartNestedScroll", 3)
+        if (nestedStart != null) {
+            hookMethod(nestedStart, GateInterceptor { chain ->
+                if (BLOCKING_ENABLED && fbIsTrackedRefreshLayout(chain.thisObject)) {
+                    false
+                } else {
+                    chain.proceed()
+                }
+            })
+        }
+    }
+
+    // -------- Facebook pager tracking --------
+
+    private fun fbOnRecyclerLayout(view: android.view.ViewGroup) {
+        val entry = fbTryTrackPager(view) ?: return
+        fbUpdateContentSettled(entry, view)
+    }
+
+    private fun fbTryTrackPager(view: android.view.ViewGroup): FbPagerEntry? {
+        val existing = fbFindEntryByPager(view)
+        if (existing != null) {
+            fbSyncEntryHelpers(existing, view)
+            return existing
+        }
+        if (!fbLooksLikeReelPager(view)) return null
+
+        val lm = fbLayoutManagerOf(view)
+        val fling = fbFlingListenerOf(view)
+        val srl = fbFindSwipeRefreshAncestor(view)
+        val entry = FbPagerEntry(
+            pager = WeakReference(view),
+            layoutManager = lm?.let { WeakReference(it) },
+            flingListener = fling?.let { WeakReference(it) },
+            refreshLayout = srl?.let { WeakReference(it) },
+        )
+        fbTrackedPagers.add(entry)
+        // Hook concrete RecyclerView subclass overrides (e.g. LithoRecyclerView's
+        // onInterceptTouchEvent can return early without calling super).
+        fbTarget?.let { fbHookTouchOnClass(view.javaClass, it, logMissing = false) }
+        if (lm != null) fbInstallLayoutManagerHooks(lm.javaClass)
+        if (fling != null) fbEnsureFlingListenerHooked(fling)
+        fbUpdateContentSettled(entry, view)
+        return entry
+    }
+
+    /** Keep LayoutManager / SnapHelper / SwipeRefreshLayout links fresh if attached lazily. */
+    private fun fbSyncEntryHelpers(entry: FbPagerEntry, view: android.view.ViewGroup) {
+        val lm = fbLayoutManagerOf(view)
+        if (lm != null && entry.layoutManager?.get() !== lm) {
+            entry.layoutManager = WeakReference(lm)
+            fbInstallLayoutManagerHooks(lm.javaClass)
+        }
+        val fling = fbFlingListenerOf(view)
+        if (fling != null && entry.flingListener?.get() !== fling) {
+            entry.flingListener = WeakReference(fling)
+            fbEnsureFlingListenerHooked(fling)
+        }
+        if (entry.refreshLayout?.get() == null) {
+            fbFindSwipeRefreshAncestor(view)?.let { entry.refreshLayout = WeakReference(it) }
+        }
+    }
+
+    private fun fbUntrackPager(instance: Any) {
+        val iter = fbTrackedPagers.iterator()
+        while (iter.hasNext()) {
+            val p = iter.next().pager.get()
+            if (p == null || p === instance) iter.remove()
+        }
+    }
+
+    private fun fbUpdateContentSettled(entry: FbPagerEntry, view: android.view.ViewGroup) {
+        if (entry.firstContentAtMs != 0L || view.height <= 0) return
+        val minChildHeight = view.height / 4
+        for (i in 0 until view.childCount) {
+            if (view.getChildAt(i).height > minChildHeight) {
+                entry.firstContentAtMs = SystemClock.uptimeMillis()
+                return
+            }
+        }
+    }
+
+    private fun fbIsProgrammaticScrollLocked(entry: FbPagerEntry?): Boolean {
+        if (entry == null) return false
+        if (entry.userInteracted) return true
+        val firstContent = entry.firstContentAtMs
+        return firstContent > 0L &&
+            (SystemClock.uptimeMillis() - firstContent) >= FB_INITIAL_SETTLE_MS
+    }
+
+    private fun fbFindEntryByPager(instance: Any?): FbPagerEntry? {
+        if (instance == null || fbTrackedPagers.isEmpty()) return null
+        val iter = fbTrackedPagers.iterator()
+        while (iter.hasNext()) {
+            val e = iter.next()
+            val p = e.pager.get()
+            if (p == null) {
+                iter.remove()
+            } else if (p === instance) {
+                return e
+            }
+        }
+        return null
+    }
+
+    private fun fbFindEntryByLayoutManager(lm: Any?): FbPagerEntry? {
+        if (lm == null || fbTrackedPagers.isEmpty()) return null
+        val iter = fbTrackedPagers.iterator()
+        while (iter.hasNext()) {
+            val e = iter.next()
+            if (e.pager.get() == null) {
+                iter.remove()
+            } else if (e.layoutManager?.get() === lm) {
+                return e
+            }
+        }
+        return null
+    }
+
+    private fun fbFindEntryByFlingListener(listener: Any?): FbPagerEntry? {
+        if (listener == null || fbTrackedPagers.isEmpty()) return null
+        val iter = fbTrackedPagers.iterator()
+        while (iter.hasNext()) {
+            val e = iter.next()
+            if (e.pager.get() == null) {
+                iter.remove()
+            } else if (e.flingListener?.get() === listener) {
+                return e
+            }
+        }
+        return null
+    }
+
+    private fun fbIsTrackedRefreshLayout(srl: Any?): Boolean {
+        if (srl == null || fbTrackedPagers.isEmpty()) return false
+        val iter = fbTrackedPagers.iterator()
+        while (iter.hasNext()) {
+            val e = iter.next()
+            if (e.pager.get() == null) {
+                iter.remove()
+            } else if (e.refreshLayout?.get() === srl) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun fbIsInsideAnyTrackedPager(view: android.view.View): Boolean {
+        if (fbTrackedPagers.isEmpty()) return false
+        var parent: android.view.ViewParent? = view.parent
+        var depth = 0
+        while (parent != null && depth < 32) {
+            for (e in fbTrackedPagers) {
+                if (e.pager.get() === parent) return true
+            }
+            parent = parent.parent
+            depth++
+        }
+        return false
+    }
+
+    private fun fbOnBlockedAttempt(
+        entry: FbPagerEntry,
+        target: Target,
+        fallbackContext: Context? = null,
+    ) {
+        if (!SHOW_TOAST || entry.toastShown) return
+        entry.toastShown = true
+        postBlockedToast(target, fallbackContext)
+    }
+
+    private fun fbIsVerticalNavKey(keyCode: Int): Boolean = when (keyCode) {
+        android.view.KeyEvent.KEYCODE_DPAD_UP,
+        android.view.KeyEvent.KEYCODE_DPAD_DOWN,
+        android.view.KeyEvent.KEYCODE_PAGE_UP,
+        android.view.KeyEvent.KEYCODE_PAGE_DOWN,
+        android.view.KeyEvent.KEYCODE_SPACE -> true
+        else -> false
+    }
+
+    // -------- Facebook touch gating --------
 
     private fun fbGateTouch(
+        chain: XposedInterface.Chain,
+        intercept: Boolean,
+        target: Target,
+    ): Any? {
+        // Guard against double-handling when a RecyclerView subclass override
+        // (e.g. LithoRecyclerView) calls super.onInterceptTouchEvent / onTouchEvent.
+        if (fbGateTouchDepth > 0) return chain.proceed()
+        fbGateTouchDepth++
+        return try {
+            fbGateTouchInner(chain, intercept, target)
+        } finally {
+            fbGateTouchDepth--
+        }
+    }
+
+    private fun fbGateTouchInner(
         chain: XposedInterface.Chain,
         intercept: Boolean,
         target: Target,
@@ -588,45 +1139,64 @@ internal object Engine {
         val view = chain.thisObject as? android.view.ViewGroup ?: return chain.proceed()
         val event = chain.getArg(0) as? android.view.MotionEvent ?: return chain.proceed()
         val action = event.actionMasked
-        val tracked = trackedPager?.get()
+        var entry = fbFindEntryByPager(view)
 
-        if (tracked !== view) {
+        if (entry == null) {
             if (action == android.view.MotionEvent.ACTION_DOWN) {
-                // Touching another feed/list means the next Reels visit is new,
+                // Touching another feed/list means returning to Reels is a new visit,
                 // so the (once per visit) toast is allowed again.
-                if (shortsSessionActive && !isInsideTrackedPager(view)) {
-                    blockToastShownThisSession = false
+                if (fbTrackedPagers.isNotEmpty() && !fbIsInsideAnyTrackedPager(view)) {
+                    for (e in fbTrackedPagers) e.toastShown = false
                 }
-                if (intercept && fbLooksLikeReelPager(view)) {
-                    beginSession(view, includeInner = false)
+                if (intercept) {
+                    entry = fbTryTrackPager(view)
                 }
             }
-            return chain.proceed()
+            if (entry == null) return chain.proceed()
         }
+
+        if (!BLOCKING_ENABLED) return chain.proceed()
 
         when (action) {
             android.view.MotionEvent.ACTION_DOWN -> {
-                fbDownY = event.y
-                fbSwallowGesture = false
-                return chain.proceed()
+                entry.userInteracted = true
+                entry.activePointerId = event.getPointerId(0)
+                entry.downX = event.x
+                entry.downY = event.y
+                entry.swallowGesture = false
+                val res = chain.proceed()
+                // When canScrollVertically() is locked to false, RecyclerView.onTouchEvent
+                // returns false on ACTION_DOWN. Claiming it (without disallowing parent
+                // intercept) lets vertical ACTION_MOVE reach us to show the toast while
+                // horizontal parent ViewPager tab swipes still intercept normally.
+                return if (!intercept) true else res
             }
             android.view.MotionEvent.ACTION_MOVE -> {
-                if (!fbSwallowGesture &&
-                    kotlin.math.abs(event.y - fbDownY) > fbTouchSlop(view)
-                ) {
-                    fbSwallowGesture = true
-                    onBlockedAttempt(target)
+                if (entry.swallowGesture) return true
+                val idx = event.findPointerIndex(entry.activePointerId).let {
+                    if (it >= 0) it else 0
+                }
+                val dx = kotlin.math.abs(event.getX(idx) - entry.downX)
+                val dy = kotlin.math.abs(event.getY(idx) - entry.downY)
+                // Only block vertical-dominant drags so taps, seekbar scrubs,
+                // and horizontal tab switches pass through cleanly.
+                if (dy > fbTouchSlop(view) && dy >= dx) {
+                    entry.swallowGesture = true
+                    fbOnBlockedAttempt(entry, target, view.context)
+                    view.parent?.requestDisallowInterceptTouchEvent(true)
                     fbCancelOriginal(chain, event)
                     return true
                 }
-                return if (fbSwallowGesture) true else chain.proceed()
+                return chain.proceed()
             }
             android.view.MotionEvent.ACTION_UP,
             android.view.MotionEvent.ACTION_CANCEL -> {
-                fbSwallowGesture = false
-                return chain.proceed()
+                val wasSwallowed = entry.swallowGesture
+                entry.swallowGesture = false
+                entry.activePointerId = android.view.MotionEvent.INVALID_POINTER_ID
+                return if (wasSwallowed) true else chain.proceed()
             }
-            else -> return if (fbSwallowGesture) true else chain.proceed()
+            else -> return if (entry.swallowGesture) true else chain.proceed()
         }
     }
 
@@ -646,75 +1216,169 @@ internal object Engine {
     private fun fbTouchSlop(view: android.view.View): Int =
         android.view.ViewConfiguration.get(view.context).scaledTouchSlop
 
-    private fun isInsideTrackedPager(view: android.view.View): Boolean {
-        val tracked = trackedPager?.get() as? android.view.View ?: return false
+    // -------- Facebook semantic pager identification --------
+
+    private fun fbLayoutManagerOf(rv: android.view.ViewGroup): Any? {
+        val f = fbRvLayoutField ?: return null
+        return runCatching { f.get(rv) }.getOrNull()
+    }
+
+    private fun fbFlingListenerOf(rv: android.view.ViewGroup): Any? {
+        val f = fbRvFlingListenerField ?: return null
+        return runCatching { f.get(rv) }.getOrNull()
+    }
+
+    private fun fbFindSwipeRefreshAncestor(view: android.view.View): android.view.ViewGroup? {
+        val srlClass = fbSrlClass ?: return null
         var parent: android.view.ViewParent? = view.parent
         var depth = 0
-        while (parent != null && depth < 32) {
-            if (parent === tracked) return true
+        while (parent != null && depth < 12) {
+            if (parent is android.view.ViewGroup && srlClass.isInstance(parent)) {
+                return parent
+            }
             parent = parent.parent
             depth++
+        }
+        return null
+    }
+
+    private fun fbIsVerticalLayoutManager(lm: Any): Boolean {
+        val llmClass = fbLlmClass
+        val orientField = fbLlmOrientationField
+        if (llmClass != null && orientField != null && llmClass.isInstance(lm)) {
+            val orientation = runCatching { orientField.getInt(lm) }.getOrNull()
+            if (orientation != null) return orientation == 1 // LinearLayoutManager.VERTICAL
+        }
+        val canV = fbLmCanScrollVertically ?: return false
+        val canH = fbLmCanScrollHorizontally
+        fbCheckingOrientation = true
+        return try {
+            val v = runCatching { canV.invoke(lm) as? Boolean }.getOrNull() == true
+            val h = canH?.let { runCatching { it.invoke(lm) as? Boolean }.getOrNull() } == true
+            v && !h
+        } finally {
+            fbCheckingOrientation = false
+        }
+    }
+
+    private fun fbLithoRootComponentName(view: android.view.View): String? {
+        val lithoClass = fbLithoViewClass ?: return null
+        val getRoot = fbLithoGetRootComponent ?: return null
+        val getName = fbComponentGetSimpleName ?: return null
+        if (!lithoClass.isInstance(view)) return null
+        val root = runCatching { getRoot.invoke(view) }.getOrNull() ?: return null
+        return runCatching { getName.invoke(root) as? String }.getOrNull()
+    }
+
+    private fun fbIsReelsLayoutManagerName(className: String): Boolean =
+        className.contains("FbShorts", ignoreCase = true) ||
+            className.contains("ReelsTab", ignoreCase = true) ||
+            className.contains("ReelsViewer", ignoreCase = true)
+
+    private fun fbIsReelsAncestorComponentName(name: String): Boolean =
+        name.contains("VideoHomeRoot", ignoreCase = true) ||
+            name.contains("FbShorts", ignoreCase = true) ||
+            name.contains("Reels", ignoreCase = true) ||
+            name.contains("UnifiedPlayer", ignoreCase = true) ||
+            name.contains("Warion", ignoreCase = true)
+
+    private fun fbIsReelsChildComponentName(name: String): Boolean =
+        name.contains("FbShortsViewer", ignoreCase = true) ||
+            name.contains("ReelsViewer", ignoreCase = true) ||
+            name.contains("Warion", ignoreCase = true)
+
+    private fun fbHasReelsChildComponent(rv: android.view.ViewGroup): Boolean {
+        val limit = minOf(rv.childCount, 6)
+        for (i in 0 until limit) {
+            if (fbSubtreeHasReelsComponent(rv.getChildAt(i), maxDepth = 3)) return true
+        }
+        return false
+    }
+
+    private fun fbSubtreeHasReelsComponent(view: android.view.View, maxDepth: Int): Boolean {
+        val name = fbLithoRootComponentName(view)
+        if (name != null && fbIsReelsChildComponentName(name)) return true
+        if (maxDepth <= 0 || view !is android.view.ViewGroup) return false
+        val limit = minOf(view.childCount, 6)
+        for (i in 0 until limit) {
+            if (fbSubtreeHasReelsComponent(view.getChildAt(i), maxDepth - 1)) return true
         }
         return false
     }
 
     /**
-     * The Reels player (tab or feed-opened) is an outermost RecyclerView under a
-     * Litho surface whose children are *pages*: a tiny placeholder plus one or
-     * more full pages that all have the same height.
+     * Fallback when a snapping vertical Litho RecyclerView has no recognized
+     * component/LayoutManager name: checks only whether a child fills the
+     * RecyclerView's own viewport (never compares against screen/root size).
+     */
+    private fun fbHasPagerFillingChild(rv: android.view.ViewGroup): Boolean {
+        val h = rv.height
+        val w = rv.width
+        if (h <= 0 || w <= 0 || rv.childCount !in 1..8) return false
+        for (i in 0 until rv.childCount) {
+            val child = rv.getChildAt(i)
+            val ch = child.height
+            if (ch >= h * 0.75f && ch <= h + 4 && child.width == w) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /**
+     * Semantic, screen-size-independent Reels pager detector.
      *
-     * Proportions only, so screen size and density do not matter:
-     * - the pager covers at least 80% of the root height,
-     * - a page is 85%–100% of the pager height (the tab page is inset by the
-     *   bottom bar: ~2091px inside a 2151–2266px pager; the feed player's page
-     *   fills the pager exactly),
-     * - all pages are the same height and full width.
+     * Fast path for all scrolling feeds (Home, Profile, Groups, Comments,
+     * Notifications, Marketplace) and horizontal carousels (Stories, feed Reels
+     * tray, photo galleries): returns false after two field reads (vertical
+     * LayoutManager + non-null OnFlingListener/SnapHelper).
      *
-     * Feed surfaces (profile posts, empty-state placeholders, photo viewer)
-     * have mixed-height children or an oversized child, so they fail.
+     * Matches:
+     *  1. Outermost vertical RecyclerView using an explicit Reels LayoutManager
+     *     (e.g. FbShortsReelsTabLayoutManager), OR
+     *  2. Outermost vertical snapping RecyclerView (non-null SnapHelper) under a
+     *     LithoView whose ancestor/child root component belongs to Facebook's
+     *     Reels / Unified Video Player (VideoHomeRootComponent, FbShortsViewer*,
+     *     ReelsViewer*, etc.), with a pager-relative child-fill fallback if
+     *     Litho component names are ever stripped.
      */
     private fun fbLooksLikeReelPager(view: android.view.ViewGroup): Boolean {
-        if (view.height <= 0 || view.childCount !in 1..8) return false
-
-        val rootHeight = view.rootView?.height ?: 0
-        if (rootHeight <= 0 || view.height < rootHeight * 0.8f) return false
-
-        var placeholder = false
-        var pageHeight = -1
-        var pages = 0
-        for (i in 0 until view.childCount) {
-            val child = view.getChildAt(i)
-            val h = child.height
-            if (h <= FB_PAGE_PLACEHOLDER_MAX_PX) {
-                placeholder = true
-                continue
-            }
-            if (h < view.height * 0.85f) return false
-            if (h > view.height + 2) return false
-            if (child.width != view.width) return false
-            if (pageHeight < 0) {
-                pageHeight = h
-            } else if (kotlin.math.abs(h - pageHeight) > 1) {
-                return false
-            }
-            pages++
-        }
-        if (!placeholder || pages == 0) return false
-
         val rvClass = fbRvClass ?: return false
+        val lm = fbLayoutManagerOf(view) ?: return false
+        if (!fbIsVerticalLayoutManager(lm)) return false
+
+        val explicitReelsLm = fbIsReelsLayoutManagerName(lm.javaClass.name)
+        val hasSnapHelper = fbFlingListenerOf(view) != null
+        if (!explicitReelsLm && !hasSnapHelper) return false
+
+        // Walk ancestors: must be an outermost RecyclerView (excludes inner
+        // lists inside feed cards). Also inspect LithoView root components.
         val lithoClass = fbLithoViewClass
         var parent: android.view.ViewParent? = view.parent
         var hasLitho = false
+        var hasReelsLithoAncestor = false
         var depth = 0
         while (parent != null && depth < 40) {
             if (parent is android.view.View) {
-                if (rvClass.isInstance(parent)) return false // inner list, not the pager
-                if (lithoClass != null && lithoClass.isInstance(parent)) hasLitho = true
+                if (rvClass.isInstance(parent)) return false
+                if (lithoClass != null && lithoClass.isInstance(parent)) {
+                    hasLitho = true
+                    if (!hasReelsLithoAncestor) {
+                        val name = fbLithoRootComponentName(parent)
+                        if (name != null && fbIsReelsAncestorComponentName(name)) {
+                            hasReelsLithoAncestor = true
+                        }
+                    }
+                }
             }
             parent = parent.parent
             depth++
         }
-        return hasLitho
+
+        if (explicitReelsLm) return true
+        if (!hasLitho) return false
+        if (hasReelsLithoAncestor || fbHasReelsChildComponent(view)) return true
+        return fbHasPagerFillingChild(view)
     }
 
     // =====================================================================
@@ -796,7 +1460,9 @@ internal object Engine {
                 val isPlayerPager = pagerId > 0 && v != null &&
                     pagerClass.isInstance(v) && (v as android.view.View).id == pagerId
                 if (shortsSessionActive && isPlayerPager) {
-                    if (name == "onInterceptTouchEvent") onBlockedAttempt(target)
+                    if (name == "onInterceptTouchEvent") {
+                        onBlockedAttempt(target, (v as? android.view.View)?.context)
+                    }
                     false
                 } else {
                     chain.proceed()

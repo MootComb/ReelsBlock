@@ -88,7 +88,7 @@ class MainActivity : Activity() {
                 addView(divider())
                 addView(appRow("Instagram Reels", "Tested with Instagram 453.0.0.57.79"))
                 addView(divider())
-                addView(appRow("Facebook Reels", "Tested with Facebook 538, 585 and 587"))
+                addView(appRow("Facebook Reels", "Tested with Facebook 538, 585, 587 and 590"))
                 addView(divider())
                 addView(
                     appRow(

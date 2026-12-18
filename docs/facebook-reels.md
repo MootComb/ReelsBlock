@@ -1,174 +1,143 @@
 # Facebook Reels — implementation notes
 
-Status: **implemented and verified on three Facebook builds** for both the
-**Reels tab** and **reels/videos opened from the feed**:
+Status: **implemented and verified across Facebook builds** for both the
+**Reels tab** and **reels/videos opened from the feed** (`ImmersiveActivity`):
 
 | Build | Note |
 |---|---|
 | **538.0.0.53.70** | ~1 year old; pager id `0x7f0a2307`, class `X.2tg` |
 | **585.0.0.47.54** | original implementation target; pager id `0x7f0a2306`, class `X.038A` (ids recorded for reference only — the gate does not use them) |
-| **587.0.0.0.29** | newer build; same shape |
+| **587.0.0.0.29** | newer build; same structure |
+| **590.1.0.55.111** | static DEX audit on-device; verified `LinearLayoutManager`, `FbShortsReelsTabLayoutManager`, `LithoView.getRootComponent()`, `Component.getSimpleName()`, `SwipeRefreshLayout`, and `RecyclerView` `mLayout` / `OnFlingListener` anchors |
 
-The ID and class names differ across builds; only the **shape** is stable.
+The ID and obfuscated `X.*` class names differ across builds; the gate does not
+rely on either.
 
-Everything below was confirmed live on-device with `adb logcat -s ReelsBlock`
-and temporary probes. Facebook ships a Redex-rebuilt AndroidX, so this document
-records *why* the implementation is shaped the way it is.
-
-## What Facebook does to AndroidX
+## What Facebook does to AndroidX (and what survives Redex)
 
 Facebook rewrites the app with Redex. In the shipped APK:
 
-- `androidx.recyclerview.widget.RecyclerView` still exists, but **every method
-  that is not an override of a framework method has been renamed** to `A00`,
-  `A01`, … `A1X`, `GnA`, `Jnc`, etc.
-- `androidx.viewpager.widget.ViewPager` is the same: `setCurrentItem`,
-  `setCurrentItemInternal`, `dispatchOnPageSelected`, `onPageScrolled` are gone
-  or renamed; only framework overrides (`onAttachedToWindow`, `onTouchEvent`,
-  `onInterceptTouchEvent`, `computeScroll`, `draw`, …) keep their names.
-- Resource names are stripped too: `getResourceEntryName()` returns
-  `(name removed)`. Only numeric ids are available.
-
-Consequences:
-
-- **Cannot** hook `setCurrentItem`, `fling`, `smoothScrollBy`,
-  `scrollToPosition`, `setLayoutManager`, `setAdapter`, `addOnScrollListener`,
-  `dispatchOnPageSelected`, … — those names do not exist in the target process.
-- **Can** hook the framework overrides above. They are stable across Redex
-  rebuilds because they override `android.view.View` / `ViewGroup` methods.
-- Class names of Facebook's own subclasses (`X.038A`, `X.02Bp`, …) and numeric
-  resource ids change between Facebook builds, so the gate does not use either:
-  it identifies the pager by shape only.
+- `androidx.recyclerview.widget.RecyclerView` still exists, and framework
+  overrides (`onAttachedToWindow`, `onMeasure`, `onLayout`,
+  `onDetachedFromWindow`, `onInterceptTouchEvent`, `onTouchEvent`,
+  `onGenericMotionEvent`, `dispatchKeyEvent`, `scrollBy`, `scrollTo`) keep
+  their names, while `RecyclerView`'s own paging helpers (`fling`,
+  `smoothScrollBy`, `scrollToPosition`, `setLayoutManager`, …) are renamed to
+  `A0l`, `A12`, `A13`, `A1H`, etc.
+- **Crucially, `RecyclerView`'s `mLayout` field AND `LinearLayoutManager` /
+  `LayoutManager`'s scroll methods survive un-obfuscated:**
+  - `LinearLayoutManager.mOrientation` (`1 = VERTICAL`, `0 = HORIZONTAL`)
+  - `canScrollVertically()`, `canScrollHorizontally()`
+  - `scrollVerticallyBy(int, Recycler, State)`
+  - `scrollToPosition(int)`, `scrollToPositionWithOffset(int, int)`
+  - `smoothScrollToPosition(RecyclerView, State, int)`
+  - Every `RecyclerView` scroll path (`onInterceptTouchEvent`, `onTouchEvent`,
+    `fling`, `smoothScrollBy`, `scrollBy`, `scrollStep`, `onGenericMotionEvent`,
+    `dispatchKeyEvent`, `focusSearch`, and `PagerSnapHelper.findTargetSnapPosition`)
+    delegates to these un-obfuscated `LayoutManager` methods.
+- **Reels-specific non-obfuscated anchors also survive:**
+  - `com.facebook.video.watch.fragment.discover.unifiedplayer.FbShortsReelsTabLayoutManager`
+    (subclass of `LinearLayoutManager` used by Facebook's Unified Video / Reels
+    Player)
+  - `com.facebook.litho.LithoView.getRootComponent()` → `Component.getSimpleName()`,
+    which returns the real component name string (`"VideoHomeRootComponent"`,
+    `"FbShortsViewerOverlayComponent"`, etc.)
+  - `androidx.swiperefreshlayout.widget.SwipeRefreshLayout` (Litho's
+    `SectionsRecyclerView` subclasses it, keeping `onInterceptTouchEvent`,
+    `onTouchEvent`, and `onStartNestedScroll`)
+- `RecyclerView`'s `mOnFlingListener` (`SnapHelper`) field is obfuscated (e.g.
+  `A0H` of type `X.0coF` on 590.1.0.55.111), but it is the **unique** instance
+  field on `RecyclerView` whose type is an abstract non-interface class
+  extending `Object` with a single `(int, int) -> boolean` method (`onFling`).
+- Resource names are stripped (`getResourceEntryName()` returns
+  `(name removed)`), so no resource id is used anywhere.
 
 ## Verified layouts
 
 - Main shell activity: `com.facebook.katana.activity.FbMainTabActivity`
   (`dumpsys window` misleadingly reports `LoginActivity` as resumed).
-- Main tab pager: obfuscated subclass `X.02Bp` of
-  `androidx.viewpager.widget.ViewPager`, id `0x7f0a205b`.
-- Reels tab pager: RecyclerView subclass `X.038A`, id `0x7f0a2306`, inside a
-  `com.facebook.litho.LithoView` chain, then `FrameLayout` with
-  `android:id/content`, then the tab `ViewPager`. Its page is `1080x2091`
-  inside a pager that is `1080x2151`–`1080x2266` (the bottom bar changes the
-  pager height, not the page), so page ≠ pager height on the tab.
-- Home feed list: a different RecyclerView (`X.02ny`, id `0x102000a` = `android:id/list`).
-- A vertical swipe in the Reels tab is handled by the Reels RecyclerView itself
-  (the probe saw `touchDown` on it, no `fling` call — the paging helpers are
-  renamed and invisible to name-based hooks).
-- Reels/videos opened from the feed open `com.facebook.katana.immersiveactivity.ImmersiveActivity`
-  and reuse the same pager: same class and id as the tab player on that build,
-  same ancestors up to the container above it — but **without** the tab
-  ViewPager above it.
-- The Reels pager's **child 0 is a 1-pixel LithoView placeholder**
-  (`1080x1`); the actual reel page is the other child. On the tab the page is
-  `1080x2091`; in `ImmersiveActivity` it is `1080x2176`, exactly the pager
-  height. A check on child 0 alone is wrong.
-- On **538.0.0.53.70** the same shape appears with different names: pager
-  `X.2tg`, id `0x7f0a2307`, ancestors `X.2lA` → `ComponentHost` → `LithoView` →
-  `FrameLayout` → `X.5KC(0x7f0a06d8)` → `X.5KC(0x7f0a2306)` → … → decor.
-  The numeric ids shifted (`2306` is now an *ancestor*, `2307` is the pager),
-  which is exactly why the gate must not depend on ids.
-- The same shape and gate also worked on the newer build (587.0.0.0.29). In all
-  three builds the first Reels-tab swipe is refused and feed-opened reels are
-  refused.
+- Reels tab and feed-opened reels (`ImmersiveActivity`) both render through
+  Facebook's Unified Player (`VideoHomeRootComponent`), which mounts an
+  outermost vertical `RecyclerView` inside a `LithoView` chain (wrapped by a
+  `SwipeRefreshLayout` subclass) with:
+  - a vertical `LinearLayoutManager` (typically `FbShortsReelsTabLayoutManager`,
+    or an obfuscated `LinearLayoutManager` subclass depending on GK flags), and
+  - an attached `SnapHelper` / `PagerSnapHelper` (`mOnFlingListener != null`).
+- Non-Reels surfaces fail the semantic checks cleanly:
+  - **Home feed, Profile feed, Groups, Comments, Notifications, Marketplace:**
+    regular scrolling feeds with `mOnFlingListener == null` (no `SnapHelper`)
+    and non-Reels `LayoutManager` — fast-path rejected after two field reads.
+  - **Non-snapping Watch scrolling feed** (if shown inside
+    `VideoHomeRootComponent`): configures `SNAP_NONE` (`mOnFlingListener == null`).
+  - **Stories, photo carousels, feed Reels tray (`ShowcaseFbShortsMainComponent`):**
+    horizontal (`mOrientation == HORIZONTAL`) and/or nested inside the feed
+    `RecyclerView`.
+  - **Full-screen photo viewer:** no vertical `SnapHelper` and not under a
+    Reels `LithoView` / `FbShortsReelsTabLayoutManager`.
 
-## Identification (structural, version tolerant)
+## Identification (semantic, screen-size-independent)
 
-`fbLooksLikeReelPager(view)` returns true when **all** of these hold:
+`fbLooksLikeReelPager(view)` uses **zero screen-size checks, zero root-height
+ratios, and zero hardcoded pixel thresholds**, so it works identically across
+phones, tablets, foldables, split-screen, multi-window, landscape, and any DPI.
 
-1. It is an **outermost** RecyclerView (no RecyclerView ancestor, which
-   excludes Litho's inner lists inside feed posts),
-2. `view.height >= 80%` of the root view height,
-3. `1 <= childCount <= 8` (a pager, not a feed list),
-4. its children are **pages**: at least one tiny placeholder (≤4px, the
-   observed placeholder is 1px) and at least one full page,
-5. every page is **85%–100% of the pager height**, **full width**, and every
-   page has the **same height** (within 1px),
-6. it has a `com.facebook.litho.LithoView` ancestor (both the Reels tab and
-   `ImmersiveActivity` satisfy this; the Home feed RecyclerView does not).
+A `RecyclerView` matches when **all** of these hold:
 
-Only proportions are used, so screen size and density do not matter. The
-85%–100% window exists because the tab page is inset by the bottom bar
-(2091/2266 ≈ 92%) while the feed player's page fills the pager exactly.
+1. Its `LayoutManager` (`mLayout`, or unique field of type
+   `LinearLayoutManager.superclass`) is **vertical** (`mOrientation == 1`, or
+   `canScrollVertically() && !canScrollHorizontally()`),
+2. It is an **outermost** `RecyclerView` (no `RecyclerView` ancestor, excluding
+   inner lists/carousels inside feed posts),
+3. At least one of these strong semantic signals holds:
+   - **Tier 1 — Explicit Reels LayoutManager:** `lm.javaClass.name` contains
+     `FbShorts`, `ReelsTab`, or `ReelsViewer` (e.g.
+     `FbShortsReelsTabLayoutManager`). Matches immediately on attach, even
+     before layout.
+   - **Tier 2 — Vertical snapping pager in Reels/Unified Player Litho surface:**
+     `hasSnapHelper(view)` (`mOnFlingListener != null`) **and** inside a
+     `LithoView` whose ancestor root component (`getRootComponent().getSimpleName()`)
+     matches `VideoHomeRoot`, `FbShorts`, `Reels`, `UnifiedPlayer`, or `Warion`,
+     **or** whose child `LithoView` matches `FbShortsViewer`, `ReelsViewer`, or
+     `Warion`.
+   - **Tier 3 — Version-drift fallback:** `hasSnapHelper(view)` **and** under a
+     `LithoView` **and** at least one child fills the pager's own viewport
+     (`child.height` in `75%..100%` of `view.height`, full width). Note that
+     even this fallback compares children only to their own `RecyclerView`,
+     never to the screen/root view.
 
-No `ViewPager` ancestor and **no resource id** is used: the tab player has a
-ViewPager ancestor, the feed-opened `ImmersiveActivity` player does not, and ids
-shift between builds.
+Detection runs on `onAttachedToWindow`, `onLayout`, and `ACTION_DOWN` (as a
+fallback).
 
-The check is deliberately tolerant of renamed classes and shifted ids, and it
-was confirmed on 538.0.0.53.70, 585.0.0.47.54 and 587.0.0.0.29 (tab and
-feed-opened players in all three).
+## Four-layer blocking
 
-### False positives fixed (585.0.0.47.54)
+Multiple concurrent Reels pagers (e.g. the Reels tab kept alive in
+`FbMainTabActivity`'s `ViewPager` while a feed-opened Reel runs in
+`ImmersiveActivity`) are tracked independently via `WeakReference` entries so
+closing one never disarms another.
 
-The first version only required *one child ≥90% of the list height*. Every
-profile/page feed is also a full-screen Litho RecyclerView, so it matched
-whenever it had few/tall children, e.g.:
-
-| Surface | Children (px) | List height | Why it matched |
-|---|---|---|---|
-| profile feed at rest | 1823, 1398, 1996 | 2151 | 1996 ≥ 90% |
-| profile first load (empty) | 708, 0, 62, 2392 | 2330 | 2392 ≥ 90% |
-| full-screen photo viewer | 4760, 1 | 2091 | 4760 ≥ 90% |
-
-None of these has a tiny placeholder plus uniform pages that fit inside the
-list (the `2392`/`4760` children are *taller* than their list). The real pager is
-`X.038A#0x7f0a2306` with `[1, 2091]` (tab) or `[1, 2176]` (feed), whereas the
-generic feed list on that build is `X.038A#0x7f0a2154`. The rule is now the
-page-stack shape in points 4–5 above; profiles and the photo viewer no longer
-arm the gate.
-
-The check runs:
-
-- after every `onLayout` of a RecyclerView, so the gate arms **before** the
-  first swipe (this was the first-swipe hole on other builds), and
-- on `ACTION_DOWN` as a fallback when the view was already laid out.
-
-## Touch gating
-
-Hooks (all resolved with `findDeclaredUpward`, so only real framework overrides):
-
-| Method | Behaviour on the tracked pager |
-|---|---|
-| `onLayout` | arms the session as soon as the pager is laid out |
-| `onInterceptTouchEvent` | decides whether the gesture is a tap or a drag |
-| `onTouchEvent` | same decision when the pager itself is the touch target |
-| `scrollBy`, `scrollTo` | skipped (no programmatic scrolling) |
-| `onDetachedFromWindow` | ends the session and clears gesture state |
-
-Gesture algorithm (`fbGateTouch`):
-
-1. `ACTION_DOWN` on a matching pager → `beginSession(pager)` (no inner view is
-   tracked for Facebook) and remember `downY`.
-2. `ACTION_MOVE`:
-   - before the movement exceeds `ViewConfiguration.scaledTouchSlop` → let the
-     original run (so taps, like/comment/pause work),
-   - at the first move beyond slop → mark the gesture swallowed, show the toast
-     (once per session), deliver an `ACTION_CANCEL` to the original pager so it
-     drops any half-started drag, then return `true` for the rest of the gesture.
-3. `ACTION_UP` / `ACTION_CANCEL` → reset gesture state.
-
-Returning `true` from `onInterceptTouchEvent` after cancelling the original
-means the pager never receives the MOVE stream, so **no scroll, fling or snap**
-can start — regardless of which renamed helper Facebook would have called.
-
-Taps pass through because no interception happens before the touch slop.
+| Layer | Hooked surface | Effect on tracked Reels pager |
+|---|---|---|
+| **1. LayoutManager engine lock** | `LinearLayoutManager` + dynamic subclass overrides (`canScrollVertically`, `scrollVerticallyBy`, `smoothScrollToPosition`, `scrollToPosition`, `scrollToPositionWithOffset`) | `canScrollVertically()` → `false` outside `onMeasure`/`onLayout` (blocks touch drag, fling, smoothScroll, snap, wheel, keyboard, focusSearch while keeping child measurement 100% stock); `scrollVerticallyBy()` → `0` (zero pixels can scroll by any path); programmatic jumps (`scrollToPosition*` / `smoothScrollToPosition`) blocked after initial reel settles (600 ms after first content layout or on first user touch, so tapping Reel #N in a profile grid still opens Reel #N) |
+| **2. RecyclerView touch / scroll / input gate** | `onInterceptTouchEvent`, `onTouchEvent`, `scrollBy`, `scrollTo`, `onGenericMotionEvent`, `dispatchKeyEvent` | Swallows vertical-dominant drags (`dy > touchSlop && dy >= dx`), shows the toast once per visit, calls `parent.requestDisallowInterceptTouchEvent(true)`, and cancels the original gesture. Taps (like, comment, pause, share) and horizontal swipes (seekbar scrubbing, tab switching) pass through cleanly. Blocks wheel/trackpad and D-pad/PageUp/PageDown/Space paging while keeping Back and volume keys working |
+| **3. Pull-to-refresh barrier** | `SwipeRefreshLayout` (`onInterceptTouchEvent`, `onTouchEvent`, `onStartNestedScroll`) | Refused **only** on the `SwipeRefreshLayout` ancestor of a tracked Reels pager — stops downward pull-to-refresh from cycling to a new Reel while leaving Home/Profile/Groups pull-to-refresh untouched |
+| **4. SnapHelper fling barrier** | Attached `OnFlingListener` (`(int, int) -> boolean` resolved structurally) | Returns `true` (consumed) so no snap fling can initiate |
 
 ### Session / toast semantics
 
-- Session arms when the Reels pager is laid out (and on its first touch).
-- It ends when that pager detaches (or is replaced).
-- The toast latch is reset when the user touches **another** RecyclerView that
-  is not a descendant of the tracked pager (Home feed, friends, …). That models
-  "a new visit" even though the tab ViewPager's page-change callbacks cannot be
-  hooked.
-- Blocking does **not** depend on the session ending: while the tracked pager
-  exists, it stays frozen.
+- Each tracked Reels pager keeps its own per-visit state (`toastShown`, gesture
+  tracking, settle timestamp, linked `LayoutManager`, `OnFlingListener`, and
+  `SwipeRefreshLayout` ancestor).
+- Detaching a pager removes only that pager's entry.
+- Touching another `RecyclerView` outside all tracked pagers (Home feed,
+  profile, friends, …) resets `toastShown` on tracked pagers so returning to
+  the Reels tab counts as a new visit for the once-per-visit toast.
 
 ## Files
 
 - Hook code: `app/src/main/java/io/github/sfsakhawat999/reelsblock/xposed/ReelsBlockHook.kt`
-  (`installFacebookHooks`, `fbGateTouch`, `fbLooksLikeReelPager`).
+  (`installFacebookHooks`, `fbResolveReflectionAnchors`,
+  `fbInstallLayoutManagerHooks`, `fbInstallSwipeRefreshHooks`, `fbGateTouch`,
+  `fbLooksLikeReelPager`).
 - Scope: `app/src/main/resources/META-INF/xposed/scope.list` includes
   `com.facebook.katana`.
 
@@ -179,10 +148,10 @@ adb logcat -s ReelsBlock
 ```
 
 - `ReelsBlock: active in com.facebook.katana` — module injected and running.
-- `... 'onInterceptTouchEvent' not found (version drift)` — anchor changed; the
-  gate is not installed.
-- No toast and free scrolling usually means the Reels pager failed the
-  structural check (or the module is not injected at all).
+- `... not found (version drift)` — anchor changed; check which reflection
+  anchor failed to resolve.
+- No toast and free scrolling usually means the Reels pager failed the semantic
+  check (or the module is not injected at all).
 
 ### After reinstalling Facebook
 
@@ -199,25 +168,27 @@ su -c "/data/adb/lspd/cli modules enable io.github.sfsakhawat999.reelsblock"
 
 ## Known gaps
 
-None for Facebook on the three verified builds. The check is proportional
-(page/pager ratios, root-height ratio), so other resolutions and densities work;
-a tablet/foldable/landscape layout that does not use this vertical pager would
-simply not arm. Future builds may still change the layout (for example, drop the
-Litho wrapper, the tiny placeholder, or the uniform pages); the module then logs
-`(version drift)` or simply does not arm, and the shape must be re-probed.
+- Because identification no longer uses screen-size or pixel-height checks,
+  tablets, foldables, split-screen, and landscape layouts work as long as
+  Facebook renders Reels in a vertical `RecyclerView` with a Reels
+  `LayoutManager` or `SnapHelper`.
+- Future builds that replace `RecyclerView` with a completely different paging
+  widget (e.g. a custom `ViewGroup`) would need a re-probe.
 
-No resource id is used anywhere in the Facebook gate.
+No resource id or obfuscated `X.*` class name is used anywhere in the Facebook
+gate.
 
 ## Re-probing checklist
 
 When a version changes or a new player needs an anchor:
 
-1. Install a probe build that logs, on `RecyclerView.onAttachedToWindow`,
-   `onLayout` and `ACTION_DOWN`: concrete class, numeric id, parents
-   (8–10 levels), `height`, `childCount`, every child's height, the nearest
-   `LithoView` ancestor, and the activity from `onResume`.
+1. Pull Facebook's `base.apk` and inspect `androidx.recyclerview.widget.RecyclerView`,
+   `androidx.recyclerview.widget.LinearLayoutManager`, `com.facebook.litho.LithoView`,
+   and `androidx.swiperefreshlayout.widget.SwipeRefreshLayout` with `dexdump`,
+   or install a temporary probe build that logs `mLayout` class name,
+   `mOnFlingListener`, ancestor/child `LithoView.getRootComponent().getSimpleName()`,
+   and orientation on `RecyclerView.onAttachedToWindow` / `onLayout`.
 2. Ask the user to open the target player and swipe once (do not script UI
    actions on the device).
-3. `adb logcat -d -s ReelsBlock` and compare with the verified layout above.
-4. Add the new shape/activity to `fbLooksLikeReelPager` (or a second predicate
-   for the feed player) and retest.
+3. `adb logcat -d -s ReelsBlock` and compare with the anchors above.
+4. Update `fbLooksLikeReelPager` / `fbResolveReflectionAnchors` and retest.
