@@ -415,6 +415,8 @@ internal object Engine {
             val app = chain.getArg(0) as? Application
             if (app != null && appContext == null) {
                 appContext = app
+                runCatching { CssFilterEngine.load(app) }
+                    .onFailure { log("ReelsBlock: css filter load failed: $it") }
             }
             result
         })
@@ -1783,7 +1785,11 @@ internal object Engine {
                         val spec = browserUrlText(result)
                         if (!spec.isNullOrEmpty()) {
                             val js = browserBlockScriptFor(spec)
-                            if (js != null) browserInject(tab, spec, js)
+                            if (js != null) {
+                                browserInject(tab, spec, js)
+                            } else {
+                                cssInjectIntoChromeTab(tab, spec)
+                            }
                         }
                     }
                 } catch (t: Throwable) {
@@ -2017,6 +2023,9 @@ internal object Engine {
             val url = chain.getArg(1) as? String
             if (!url.isNullOrEmpty() && browserUrlBlocked(url)) {
                 webViewInject(view, url)
+            } else if (!url.isNullOrEmpty()) {
+                runCatching { cssInjectIntoWebView(view, url) }
+                    .onFailure { log("ReelsBlock: 1DM css inject failed: $it") }
             }
         } catch (t: Throwable) {
             log("ReelsBlock: 1DM url check failed: $t")
@@ -2072,6 +2081,31 @@ internal object Engine {
             }
         }
         mainHandler.postDelayed(poll, 3000)
+    }
+
+    private fun cssInjectIntoWebView(view: WebView, url: String) {
+        val host = CssFilterEngine.hostOf(url) ?: return
+        if (!CssFilterEngine.hasRulesFor(host)) return
+        val js = CssFilterEngine.buildJs(host) ?: return
+        mainHandler.post {
+            runCatching { view.evaluateJavascript(js, null) }
+                .onFailure { log("ReelsBlock: css inject failed: $it") }
+        }
+    }
+
+    private fun cssInjectIntoChromeTab(tab: Any, url: String) {
+        val host = CssFilterEngine.hostOf(url) ?: return
+        if (!CssFilterEngine.hasRulesFor(host)) return
+        val js = CssFilterEngine.buildJs(host) ?: return
+        // TabImpl.evaluateJavascript(String, Callback) when present.
+        val m = tab.javaClass.methods.firstOrNull {
+            it.name == "evaluateJavascript" && it.parameterCount >= 1 &&
+                it.parameterTypes[0] == String::class.java
+        } ?: return
+        runCatching {
+            if (m.parameterCount == 1) m.invoke(tab, js)
+            else m.invoke(tab, js, null)
+        }.onFailure { log("ReelsBlock: chrome css inject failed: $it") }
     }
 
     /**

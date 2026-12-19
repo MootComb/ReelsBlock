@@ -1,0 +1,73 @@
+! YouTube — desktop
+youtube.com##ytd-rich-section-renderer:has(a[href^="/shorts/"])
+youtube.com##ytd-rich-shelf-renderer[is-shorts]
+youtube.com###guide [title="Shorts"]
+youtube.com##.ytd-mini-guide-entry-renderer[title="Shorts"]
+youtube.com##ytd-guide-entry-renderer:has(a[href^="/shorts"])
+youtube.com##ytd-search ytd-video-renderer:has([overlay-style="SHORTS"])
+youtube.com##ytd-reel-shelf-renderer
+youtube.com##ytd-horizontal-card-list-renderer:has(a[href^="/shorts/"])
+youtube.com##ytd-browse[page-subtype="channels"] [role="tab"]:has-text(Shorts)
+youtube.com##yt-tab-shape:has-text(Shorts)
+youtube.com##ytd-browse[page-subtype="subscriptions"] ytd-grid-video-renderer:has([overlay-style="SHORTS"])
+youtube.com##ytd-browse[page-subtype="subscriptions"] ytd-rich-item-renderer:has([overlay-style="SHORTS"])
+youtube.com##ytd-rich-grid-renderer ytd-rich-item-renderer:has(a[href^="/shorts/"])
+youtube.com##ytd-browse[page-subtype="subscriptions"] ytd-video-renderer:has([overlay-style="SHORTS"])
+youtube.com###related ytd-compact-video-renderer:has([overlay-style="SHORTS"])
+youtube.com##ytd-watch-next-secondary-results-renderer ytd-compact-video-renderer:has([overlay-style="SHORTS"])
+! YouTube — mobile
+m.youtube.com##ytm-pivot-bar-item-renderer:has(.pivot-shorts)
+m.youtube.com##ytm-reel-shelf-renderer
+m.youtube.com##ytm-search ytm-video-with-context-renderer:has([data-style="SHORTS"])
+m.youtube.com##ytm-rich-section-renderer:has(a[href^="/shorts/"])
+m.youtube.com##ytm-video-with-context-renderer:has([data-style="SHORTS"])
+! Instagram
+instagram.com##a[href="/reels/"]
+instagram.com##a[href^="/explore/reels"]
+! Facebook
+facebook.com##a[href^="/reel/"]
+! TikTok
+tiktok.com##a[href^="/foryou"]
+tiktok.com##a[href^="/explore"]
+! RuTube
+rutube.ru##div[class*="wdp-showcase-module__wdp-showcase"]:has(a[href^="/shorts/"])
+rutube.ru##li.wdp-inline-scroll-gallery-module__wrapper-card:has(a[href^="/shorts/"])
+rutube.ru##li.menu-links-module__list-item:has(a[href^="/shorts/"])
+! VK Video / VK Clips
+vkvideo.ru##a[data-testid="main_menu_clips_reorder"]
+vkvideo.ru##a[href="https://vkvideo.ru/clips"]
+vkvideo.ru##div[data-testid="videos_short_video_slider_vk_video_short_videos_top"]
+vkvideo.ru##div[data-testid="video_showcase_gallery"]
+vkvideo.ru##div[data-testid="clipcontainer"]
+vkvideo.ru##a[data-testid="open_url_default_action"][href="/clips"]
+vk.com##a[href^="/clips"]
+vk.com##div[data-testid="clips_container"]
+! Likee / Yappy freeze
+likee.video##html:style(overflow: hidden !important; overscroll-behavior: none !important; touch-action: none !important;)
+yappy.media##html:style(overflow: hidden !important; overscroll-behavior: none !important; touch-action: none !important;)
+! Snapchat
+snapchat.com##a[href^="/spotlight"]
+snapchat.com##div[data-testid*="spotlight"]
+snapchat.com##div[class*="Spotlight"]
+! Clapper
+clapper.app##a[href^="/watch"]
+clapper.app##a[href^="/shorts"]
+clapper.app##div[class*="feed"]:has(video)
+! Lemon8
+lemon8-app.com##a[href*="/video"]
+lemon8-app.com##div[class*="video-feed"]
+! RedNote
+xiaohongshu.com##a[href*="/video"]
+xiaohongshu.com##div[class*="video"]
+xhslink.com##a[href*="/video"]
+! Dzen
+dzen.ru##a[href^="/video"]
+dzen.ru##a[href*="/shorts"]
+dzen.ru##div[data-testid*="short"]
+dzen.ru##div[class*="short-video"]
+! Telegram web
+web.telegram.org##div[class*="Story"]
+web.telegram.org##div[class*="story"]
+web.telegram.org##a[href*="/stories/"]
+! Pinterest
+pinterest.com##div[data-test-id="pin"]:has(video)
