@@ -33,8 +33,13 @@ internal object CssFilterEngine {
         if (rulesByHost != null) return
         val text = runCatching {
             context.assets.open(ASSET_NAME).bufferedReader(Charsets.UTF_8).use { it.readText() }
-        }.getOrNull() ?: return
+        }.getOrNull()
+        if (text == null) {
+            Engine.log("ReelsBlock: css filter asset missing")
+            return
+        }
         rulesByHost = parse(text)
+        Engine.log("ReelsBlock: css filter loaded: " + (rulesByHost?.size ?: 0) + " hosts")
     }
 
     private fun parse(text: String): Map<String, List<Rule>> {
@@ -65,8 +70,12 @@ internal object CssFilterEngine {
     /** True if any rule exists for this host. */
     fun hasRulesFor(host: String): Boolean {
         val h = normalizeHost(host)
-        val map = rulesByHost ?: return false
-        return map[h] != null || map[stripSubdomain(h)] != null
+        val map = rulesByHost ?: run {
+            Engine.log("ReelsBlock: css hasRulesFor called before load")
+            return false
+        }
+        val ok = map[h] != null || map[stripSubdomain(h)] != null
+        return ok
     }
 
     /** Rules applicable to [host]. */
@@ -87,6 +96,7 @@ internal object CssFilterEngine {
      */
     fun buildJs(host: String): String? {
         val rules = rulesFor(host)
+        Engine.log("ReelsBlock: css buildJs host=$host rules=${rules.size}")
         if (rules.isEmpty()) return null
 
         val plainSelectors = ArrayList<String>()
