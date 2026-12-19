@@ -31,9 +31,14 @@ internal object CssFilterEngine {
     /** Load rules from assets once. */
     fun load(context: Context) {
         if (rulesByHost != null) return
+        val listing = runCatching { context.assets.list("")?.joinToString(",") }.getOrNull()
+        Engine.log("ReelsBlock: css assets root=[" + listing + "]")
         val text = runCatching {
             context.assets.open(ASSET_NAME).bufferedReader(Charsets.UTF_8).use { it.readText() }
-        }.getOrNull()
+        }.getOrElse {
+            Engine.log("ReelsBlock: css filter asset open failed: " + it)
+            null
+        }
         if (text == null) {
             Engine.log("ReelsBlock: css filter asset missing")
             return
