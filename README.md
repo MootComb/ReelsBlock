@@ -65,6 +65,7 @@ ReelsBlock only affects the short-video player.
   framework that supports the **modern libxposed API** (API version ≥ 101).
   Tested with the **Vector** manager **2.2** (chsbuffer's LSPosed fork).
 - **Android 8.1+** (`minSdk 27`). Confirmed to work on:
+  - **Android 17** — Nothing Phone (3a) Pro
   - **Android 16** — Nothing Phone (3a) Pro (build `A059P`)
   - **Android 13** — Symphony Innova 30, Infinix Hot 30
   - **Android 11** — Redmi Note 8 Pro (MIUI 12.5)
