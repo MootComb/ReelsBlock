@@ -26,6 +26,8 @@ android {
         buildConfig = false
     }
 
+    sourceSets["main"].assets.srcDirs("src/main/assets")
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_21
         targetCompatibility = JavaVersion.VERSION_21
