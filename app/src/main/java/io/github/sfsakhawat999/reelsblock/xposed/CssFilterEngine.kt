@@ -42,6 +42,13 @@ internal object CssFilterEngine {
         Engine.log("ReelsBlock: css filter loaded: " + (rulesByHost?.size ?: 0) + " hosts")
     }
 
+    /** Lazy load: call on first access if the app context is already known. */
+    private fun ensureLoaded() {
+        if (rulesByHost != null) return
+        val ctx = Engine.currentAppContext() ?: return
+        load(ctx)
+    }
+
     private fun parse(text: String): Map<String, List<Rule>> {
         val map = HashMap<String, MutableList<Rule>>()
         for (rawLine in text.lineSequence()) {
@@ -69,17 +76,15 @@ internal object CssFilterEngine {
 
     /** True if any rule exists for this host. */
     fun hasRulesFor(host: String): Boolean {
+        ensureLoaded()
         val h = normalizeHost(host)
-        val map = rulesByHost ?: run {
-            Engine.log("ReelsBlock: css hasRulesFor called before load")
-            return false
-        }
-        val ok = map[h] != null || map[stripSubdomain(h)] != null
-        return ok
+        val map = rulesByHost ?: return false
+        return map[h] != null || map[stripSubdomain(h)] != null
     }
 
     /** Rules applicable to [host]. */
     fun rulesFor(host: String): List<Rule> {
+        ensureLoaded()
         val h = normalizeHost(host)
         val map = rulesByHost ?: return emptyList()
         val out = ArrayList<Rule>()
@@ -95,8 +100,8 @@ internal object CssFilterEngine {
      *  - applies :style(...) actions.
      */
     fun buildJs(host: String): String? {
+        ensureLoaded()
         val rules = rulesFor(host)
-        Engine.log("ReelsBlock: css buildJs host=$host rules=${rules.size}")
         if (rules.isEmpty()) return null
 
         val plainSelectors = ArrayList<String>()

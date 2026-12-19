@@ -310,6 +310,8 @@ internal object Engine {
     @Volatile private var blockToastShownThisSession = false
     @Volatile private var appContext: Context? = null
 
+    fun currentAppContext(): Context? = appContext
+
     private val mainHandler = Handler(Looper.getMainLooper())
 
     /** True when this particular call must be refused. */
