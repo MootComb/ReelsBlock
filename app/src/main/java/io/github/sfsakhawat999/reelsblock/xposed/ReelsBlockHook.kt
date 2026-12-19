@@ -1763,7 +1763,11 @@ internal object Engine {
                         }
                         if (!urlText.isNullOrEmpty()) {
                             val js = browserBlockScriptFor(urlText)
-                            if (js != null) browserInject(tab, urlText, js)
+                            if (js != null) {
+                                browserInject(tab, urlText, js)
+                            } else {
+                                cssInjectIntoChromeTab(tab, urlText)
+                            }
                         }
                     }
                 } catch (t: Throwable) {
