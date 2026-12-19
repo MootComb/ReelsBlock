@@ -1763,11 +1763,7 @@ internal object Engine {
                         }
                         if (!urlText.isNullOrEmpty()) {
                             val js = browserBlockScriptFor(urlText)
-                            if (js != null) {
-                                browserInject(tab, urlText, js)
-                            } else {
-                                cssInjectIntoChromeTab(tab, urlText)
-                            }
+                            if (js != null) browserInject(tab, urlText, js)
                         }
                     }
                 } catch (t: Throwable) {
@@ -1791,11 +1787,7 @@ internal object Engine {
                         val spec = browserUrlText(result)
                         if (!spec.isNullOrEmpty()) {
                             val js = browserBlockScriptFor(spec)
-                            if (js != null) {
-                                browserInject(tab, spec, js)
-                            } else {
-                                cssInjectIntoChromeTab(tab, spec)
-                            }
+                            if (js != null) browserInject(tab, spec, js)
                         }
                     }
                 } catch (t: Throwable) {
@@ -2089,6 +2081,21 @@ internal object Engine {
         mainHandler.postDelayed(poll, 3000)
     }
 
+    private fun cssInjectIntoFirefox(session: Any, url: String) {
+        val host = CssFilterEngine.hostOf(url) ?: return
+        if (!CssFilterEngine.hasRulesFor(host)) return
+        val js = CssFilterEngine.buildJs(host) ?: return
+        val loadUri = geckoSessionLoadUri ?: run {
+            log("ReelsBlock: GeckoSession.loadUri not resolved")
+            return
+        }
+        val payload = "javascript:" + Uri.encode(js)
+        mainHandler.post {
+            runCatching { loadUri.invoke(session, payload) }
+                .onFailure { log("ReelsBlock: firefox css inject failed: $it") }
+        }
+    }
+
     private fun cssInjectIntoWebView(view: WebView, url: String) {
         val host = CssFilterEngine.hostOf(url) ?: return
         if (!CssFilterEngine.hasRulesFor(host)) return
@@ -2100,55 +2107,6 @@ internal object Engine {
         }
     }
 
-    private fun cssInjectIntoChromeTab(tab: Any, url: String) {
-        val host = CssFilterEngine.hostOf(url) ?: return
-        if (!CssFilterEngine.hasRulesFor(host)) return
-        val js = CssFilterEngine.buildJs(host) ?: return
-
-        // Try TabImpl.evaluateJavascript first (older builds).
-        val direct = tab.javaClass.methods.firstOrNull {
-            it.name == "evaluateJavascript" && it.parameterCount >= 1 &&
-                it.parameterTypes[0] == String::class.java
-        }
-        if (direct != null) {
-            log("ReelsBlock: css inject chrome direct host=$host len=${js.length}")
-            runCatching {
-                if (direct.parameterCount == 1) direct.invoke(tab, js)
-                else direct.invoke(tab, js, null)
-            }.onFailure { log("ReelsBlock: chrome css inject failed: $it") }
-            return
-        }
-
-        // Fallback: TabImpl.getWebContents() -> WebContents.evaluateJavascript(js, null).
-        val webContents = runCatching {
-            tab.javaClass.methods.firstOrNull {
-                it.name == "getWebContents" && it.parameterCount == 0
-            }?.invoke(tab)
-        }.getOrNull()
-        if (webContents == null) {
-            val names = runCatching {
-                tab.javaClass.methods.filter {
-                    it.parameterCount == 0 && it.returnType != Void::class.javaPrimitiveType
-                }.map { it.name }.distinct().sorted().joinToString(",")
-            }.getOrNull()
-            log("ReelsBlock: chrome tab has no webContents host=$host methods=[" + names + "]")
-            return
-        }
-        val eval = webContents.javaClass.methods.firstOrNull {
-            (it.name == "evaluateJavascript" || it.name == "evaluateJavaScript") &&
-                it.parameterCount >= 1 &&
-                it.parameterTypes[0] == String::class.java
-        }
-        if (eval == null) {
-            log("ReelsBlock: chrome webContents has no evaluateJavascript host=$host")
-            return
-        }
-        log("ReelsBlock: css inject chrome via webContents host=$host len=${js.length}")
-        runCatching {
-            if (eval.parameterCount == 1) eval.invoke(webContents, js)
-            else eval.invoke(webContents, js, null)
-        }.onFailure { log("ReelsBlock: chrome css inject failed: $it") }
-    }
 
     /**
      * Self-contained overlay for a WebView page. Repeated calls are
@@ -2236,6 +2194,7 @@ internal object Engine {
     @Volatile private var geckoLoaderData: Method? = null
     @Volatile private var geckoLoaderFlags: Method? = null
     @Volatile private var geckoSessionLoad: Method? = null
+    @Volatile private var geckoSessionLoadUri: Method? = null
     @Volatile private var geckoDeny: Method? = null
     @Volatile private var geckoRequestUri: Field? = null
     @Volatile private var firefoxHooked = false
@@ -2313,6 +2272,7 @@ internal object Engine {
             )
             geckoLoaderFlags = loaderClass.getMethod("flags", Int::class.javaPrimitiveType)
             geckoSessionLoad = sessionClass.getMethod("load", loaderClass)
+            geckoSessionLoadUri = sessionClass.getMethod("loadUri", String::class.java)
         }.onFailure { log("ReelsBlock: GeckoView loader anchors missing (version drift): $it") }
 
         runCatching {
@@ -2367,6 +2327,10 @@ internal object Engine {
                     // Swallow the reel URL update; the next location event is
                     // the blocked page queued on the main thread.
                     return null
+                }
+                if (!url.isNullOrEmpty()) {
+                    runCatching { cssInjectIntoFirefox(session, url) }
+                        .onFailure { log("ReelsBlock: firefox css inject failed: $it") }
                 }
             }
         }
