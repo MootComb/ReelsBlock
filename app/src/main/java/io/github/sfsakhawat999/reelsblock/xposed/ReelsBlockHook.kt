@@ -2126,7 +2126,12 @@ internal object Engine {
             }?.invoke(tab)
         }.getOrNull()
         if (webContents == null) {
-            log("ReelsBlock: chrome tab has no webContents host=$host")
+            val names = runCatching {
+                tab.javaClass.methods.filter {
+                    it.parameterCount == 0 && it.returnType != Void::class.javaPrimitiveType
+                }.map { it.name }.distinct().sorted().joinToString(",")
+            }.getOrNull()
+            log("ReelsBlock: chrome tab has no webContents host=$host methods=[" + names + "]")
             return
         }
         val eval = webContents.javaClass.methods.firstOrNull {
