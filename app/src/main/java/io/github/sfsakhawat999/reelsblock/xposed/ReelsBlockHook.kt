@@ -196,6 +196,16 @@ internal object Engine {
     const val FIREFOX_PACKAGE = "org.mozilla.firefox"
     const val FIREFOX_BETA_PACKAGE = "org.mozilla.firefox_beta"
     const val FIREFOX_NIGHTLY_PACKAGE = "org.mozilla.fenix"
+    const val FIREFOX_NIGHTLY_CHANNEL_PACKAGE = "org.mozilla.firefox_nightly"
+    const val FIREFOX_FOCUS_PACKAGE = "org.mozilla.focus"
+    const val FIREFOX_FOCUS_BETA_PACKAGE = "org.mozilla.focus.beta"
+    const val FIREFOX_FOCUS_NIGHTLY_PACKAGE = "org.mozilla.focus.nightly"
+    const val FIREFOX_KLAR_PACKAGE = "org.mozilla.klar"
+    const val FIREFOX_KLAR_BETA_PACKAGE = "org.mozilla.klar.beta"
+    const val FIREFOX_KLAR_NIGHTLY_PACKAGE = "org.mozilla.klar.nightly"
+    const val FIREFOX_REFERENCE_PACKAGE = "org.mozilla.reference.browser"
+    const val FIREFOX_TV_PACKAGE = "org.mozilla.tv.firefox"
+    const val FIREFOX_FOCUS_TV_PACKAGE = "org.mozilla.focus.tv"
 
     /**
      * Chromium-based browsers that keep the engine Java layer the browser
@@ -233,6 +243,16 @@ internal object Engine {
         FIREFOX_PACKAGE,
         FIREFOX_BETA_PACKAGE,
         FIREFOX_NIGHTLY_PACKAGE,
+        FIREFOX_NIGHTLY_CHANNEL_PACKAGE,
+        FIREFOX_FOCUS_PACKAGE,
+        FIREFOX_FOCUS_BETA_PACKAGE,
+        FIREFOX_FOCUS_NIGHTLY_PACKAGE,
+        FIREFOX_KLAR_PACKAGE,
+        FIREFOX_KLAR_BETA_PACKAGE,
+        FIREFOX_KLAR_NIGHTLY_PACKAGE,
+        FIREFOX_REFERENCE_PACKAGE,
+        FIREFOX_TV_PACKAGE,
+        FIREFOX_FOCUS_TV_PACKAGE,
     )
 
     // -------- target model --------

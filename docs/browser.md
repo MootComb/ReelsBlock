@@ -15,7 +15,7 @@ each engine exposes a different anchor, described below.
 - **1DM / 1DM+** (`idm.internet.download.manager` and
   `idm.internet.download.manager.plus`) — both bundle Lightning Browser;
   the module hooks its `acr.browser.lightning.view.LightningWebClient`.
-- **Firefox** (`org.mozilla.firefox`, `org.mozilla.firefox_beta`,
+- **Firefox** (`org.mozilla.firefox`, `org.mozilla.firefox_beta`, `org.mozilla.firefox_nightly`, `org.mozilla.focus`, `org.mozilla.focus.beta`, `org.mozilla.focus.nightly`, `org.mozilla.klar`, `org.mozilla.klar.beta`, `org.mozilla.klar.nightly`, `org.mozilla.reference.browser`, `org.mozilla.tv.firefox`, `org.mozilla.focus.tv`,
   `org.mozilla.fenix`) — GeckoView, hooked through the public
   `GeckoSession` delegate SDK rather than any Fenix class name.
 

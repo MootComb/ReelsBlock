@@ -22,3 +22,13 @@ idm.internet.download.manager.plus
 org.mozilla.firefox
 org.mozilla.firefox_beta
 org.mozilla.fenix
+org.mozilla.firefox_nightly
+org.mozilla.focus
+org.mozilla.focus.beta
+org.mozilla.focus.nightly
+org.mozilla.klar
+org.mozilla.klar.beta
+org.mozilla.klar.nightly
+org.mozilla.reference.browser
+org.mozilla.tv.firefox
+org.mozilla.focus.tv

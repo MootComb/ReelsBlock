@@ -55,7 +55,7 @@ ReelsBlock only affects the short-video player.
   stable/beta/dev/canary, Brave, Edge, Vivaldi, Kiwi, Ecosia, Chromium,
   Cromite, Bromite), `idm.internet.download.manager` /
   `idm.internet.download.manager.plus` and the Firefox channels
-  (`org.mozilla.firefox`, `org.mozilla.firefox_beta`, `org.mozilla.fenix`)
+  (`org.mozilla.firefox`, `org.mozilla.firefox_beta`, `org.mozilla.fenix`, `org.mozilla.firefox_nightly`, `org.mozilla.focus`, `org.mozilla.focus.beta`, `org.mozilla.focus.nightly`, `org.mozilla.klar`, `org.mozilla.klar.beta`, `org.mozilla.klar.nightly`, `org.mozilla.reference.browser`, `org.mozilla.tv.firefox`, `org.mozilla.focus.tv`)
   as a static scope, so managers list them automatically ("Fixed by the
   module" in Vector). No manual scope selection.
 
@@ -185,8 +185,8 @@ Built in — no extra module. The fixed scope includes:
   Vivaldi, Kiwi, Ecosia, Chromium, Cromite and Bromite.
 - **1DM and 1DM+:** the download manager's built-in browser, which uses the
   Lightning WebView engine.
-- **Firefox for Android:** release, Beta and Nightly (`org.mozilla.firefox`,
-  `org.mozilla.firefox_beta`, `org.mozilla.fenix`), which render with
+- **Firefox for Android:** release, Beta, Nightly, Focus, Klar, Reference Browser and TV channels (`org.mozilla.firefox`,
+  `org.mozilla.firefox_beta`, `org.mozilla.fenix`, `org.mozilla.firefox_nightly`, `org.mozilla.focus`, `org.mozilla.focus.beta`, `org.mozilla.focus.nightly`, `org.mozilla.klar`, `org.mozilla.klar.beta`, `org.mozilla.klar.nightly`, `org.mozilla.reference.browser`, `org.mozilla.tv.firefox`, `org.mozilla.focus.tv`), which render with
   GeckoView.
 
 Enable ReelsBlock for your browser in your Xposed manager (already listed) and
