@@ -2101,29 +2101,47 @@ internal object Engine {
     }
 
     private fun cssInjectIntoChromeTab(tab: Any, url: String) {
-        log("ReelsBlock: css chrome enter url=$url")
-        val host = CssFilterEngine.hostOf(url)
-        if (host == null) {
-            log("ReelsBlock: css chrome no host")
-            return
-        }
-        if (!CssFilterEngine.hasRulesFor(host)) {
-            log("ReelsBlock: css chrome no rules host=$host")
-            return
-        }
+        val host = CssFilterEngine.hostOf(url) ?: return
+        if (!CssFilterEngine.hasRulesFor(host)) return
         val js = CssFilterEngine.buildJs(host) ?: return
-        val m = tab.javaClass.methods.firstOrNull {
+
+        // Try TabImpl.evaluateJavascript first (older builds).
+        val direct = tab.javaClass.methods.firstOrNull {
             it.name == "evaluateJavascript" && it.parameterCount >= 1 &&
                 it.parameterTypes[0] == String::class.java
         }
-        if (m == null) {
-            log("ReelsBlock: chrome tab has no evaluateJavascript host=$host")
+        if (direct != null) {
+            log("ReelsBlock: css inject chrome direct host=$host len=${js.length}")
+            runCatching {
+                if (direct.parameterCount == 1) direct.invoke(tab, js)
+                else direct.invoke(tab, js, null)
+            }.onFailure { log("ReelsBlock: chrome css inject failed: $it") }
             return
         }
-        log("ReelsBlock: css inject chrome host=$host len=${js.length}")
+
+        // Fallback: TabImpl.getWebContents() -> WebContents.evaluateJavascript(js, null).
+        val webContents = runCatching {
+            tab.javaClass.methods.firstOrNull {
+                it.name == "getWebContents" && it.parameterCount == 0
+            }?.invoke(tab)
+        }.getOrNull()
+        if (webContents == null) {
+            log("ReelsBlock: chrome tab has no webContents host=$host")
+            return
+        }
+        val eval = webContents.javaClass.methods.firstOrNull {
+            (it.name == "evaluateJavascript" || it.name == "evaluateJavaScript") &&
+                it.parameterCount >= 1 &&
+                it.parameterTypes[0] == String::class.java
+        }
+        if (eval == null) {
+            log("ReelsBlock: chrome webContents has no evaluateJavascript host=$host")
+            return
+        }
+        log("ReelsBlock: css inject chrome via webContents host=$host len=${js.length}")
         runCatching {
-            if (m.parameterCount == 1) m.invoke(tab, js)
-            else m.invoke(tab, js, null)
+            if (eval.parameterCount == 1) eval.invoke(webContents, js)
+            else eval.invoke(webContents, js, null)
         }.onFailure { log("ReelsBlock: chrome css inject failed: $it") }
     }
 
