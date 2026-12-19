@@ -64,7 +64,11 @@ ReelsBlock only affects the short-video player.
 - Rooted Android device with **Magisk** (or KernelSU) and an LSPosed-compatible
   framework that supports the **modern libxposed API** (API version ≥ 101).
   Tested with the **Vector** manager **2.2** (chsbuffer's LSPosed fork).
-- **Android 16** (tested on OPPO, build `A059P`), minSdk 27.
+- **Android 8.1+** (`minSdk 27`). Confirmed to work on:
+  - **Android 17** — Nothing Phone (3a) Pro
+  - **Android 16** — Nothing Phone (3a) Pro (build `A059P`)
+  - **Android 13** — Symphony Innova 30, Infinix Hot 30
+  - **Android 11** — Redmi Note 8 Pro (MIUI 12.5)
 - Target apps (tested versions):
   - YouTube **21.42.243** and Morphe builds of the same base
   - YouTube Music **9.41.53** and Morphe builds (Samples tab)
