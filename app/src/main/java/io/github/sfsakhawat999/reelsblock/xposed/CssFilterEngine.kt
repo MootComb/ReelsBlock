@@ -29,12 +29,19 @@ internal object CssFilterEngine {
     )
 
     /** Load rules from assets once. */
+    private const val MODULE_PACKAGE = "io.github.sfsakhawat999.reelsblock"
+
     fun load(context: Context) {
         if (rulesByHost != null) return
-        val listing = runCatching { context.assets.list("")?.joinToString(",") }.getOrNull()
-        Engine.log("ReelsBlock: css assets root=[" + listing + "]")
+        val moduleAssets = runCatching {
+            context.createPackageContext(MODULE_PACKAGE, 0).assets
+        }.getOrNull()
+        if (moduleAssets == null) {
+            Engine.log("ReelsBlock: css module context unavailable")
+            return
+        }
         val text = runCatching {
-            context.assets.open(ASSET_NAME).bufferedReader(Charsets.UTF_8).use { it.readText() }
+            moduleAssets.open(ASSET_NAME).bufferedReader(Charsets.UTF_8).use { it.readText() }
         }.getOrElse {
             Engine.log("ReelsBlock: css filter asset open failed: " + it)
             null
