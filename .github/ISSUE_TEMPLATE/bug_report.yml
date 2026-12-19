@@ -21,7 +21,7 @@ body:
     id: device
     attributes:
       label: Device and Android version
-      placeholder: "e.g. OPPO A059P, Android 16"
+      placeholder: "e.g. Nothing Phone (3a) Pro (A059P), Android 16"
     validations:
       required: true
 
