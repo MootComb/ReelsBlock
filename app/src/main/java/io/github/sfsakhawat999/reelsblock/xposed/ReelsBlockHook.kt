@@ -1763,7 +1763,11 @@ internal object Engine {
                         }
                         if (!urlText.isNullOrEmpty()) {
                             val js = browserBlockScriptFor(urlText)
-                            if (js != null) browserInject(tab, urlText, js)
+                            if (js != null) {
+                                browserInject(tab, urlText, js)
+                            } else {
+                                cssInjectIntoChromeTab(tab, urlText)
+                            }
                         }
                     }
                 } catch (t: Throwable) {
@@ -1787,7 +1791,11 @@ internal object Engine {
                         val spec = browserUrlText(result)
                         if (!spec.isNullOrEmpty()) {
                             val js = browserBlockScriptFor(spec)
-                            if (js != null) browserInject(tab, spec, js)
+                            if (js != null) {
+                                browserInject(tab, spec, js)
+                            } else {
+                                cssInjectIntoChromeTab(tab, spec)
+                            }
                         }
                     }
                 } catch (t: Throwable) {
@@ -1867,7 +1875,11 @@ internal object Engine {
                             runCatching { browserUrlText(browserTabGetUrl?.invoke(tab)) }.getOrNull()
                         if (!spec.isNullOrEmpty()) {
                             val js = browserBlockScriptFor(spec)
-                            if (js != null) browserInject(tab, spec, js)
+                            if (js != null) {
+                                browserInject(tab, spec, js)
+                            } else {
+                                cssInjectIntoChromeTab(tab, spec)
+                            }
                         }
                     }
                 } catch (t: Throwable) {
@@ -2079,6 +2091,28 @@ internal object Engine {
             }
         }
         mainHandler.postDelayed(poll, 3000)
+    }
+
+    private fun cssInjectIntoChromeTab(tab: Any, url: String) {
+        val host = CssFilterEngine.hostOf(url) ?: return
+        if (!CssFilterEngine.hasRulesFor(host)) return
+        val js = CssFilterEngine.buildJs(host) ?: return
+        val loadUrl = browserTabLoadUrl ?: return
+        val ctor = browserLoadParamsCtor ?: return
+        val payload = "javascript:" + Uri.encode(js)
+        val params = runCatching {
+            if (ctor.parameterTypes.size == 1) {
+                ctor.newInstance(payload)
+            } else if (browserLoadParamsIntFirst) {
+                ctor.newInstance(0, payload)
+            } else {
+                ctor.newInstance(payload, 0)
+            }
+        }.getOrNull() ?: return
+        mainHandler.post {
+            runCatching { loadUrl.invoke(tab, params) }
+                .onFailure { log("ReelsBlock: chrome css inject failed: $it") }
+        }
     }
 
     private fun cssInjectIntoFirefox(session: Any, url: String) {
