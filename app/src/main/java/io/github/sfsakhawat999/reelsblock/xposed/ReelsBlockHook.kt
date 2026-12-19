@@ -2089,6 +2089,7 @@ internal object Engine {
         val host = CssFilterEngine.hostOf(url) ?: return
         if (!CssFilterEngine.hasRulesFor(host)) return
         val js = CssFilterEngine.buildJs(host) ?: return
+        log("ReelsBlock: css inject webview host=$host len=${js.length}")
         mainHandler.post {
             runCatching { view.evaluateJavascript(js, null) }
                 .onFailure { log("ReelsBlock: css inject failed: $it") }
@@ -2099,11 +2100,15 @@ internal object Engine {
         val host = CssFilterEngine.hostOf(url) ?: return
         if (!CssFilterEngine.hasRulesFor(host)) return
         val js = CssFilterEngine.buildJs(host) ?: return
-        // TabImpl.evaluateJavascript(String, Callback) when present.
         val m = tab.javaClass.methods.firstOrNull {
             it.name == "evaluateJavascript" && it.parameterCount >= 1 &&
                 it.parameterTypes[0] == String::class.java
-        } ?: return
+        }
+        if (m == null) {
+            log("ReelsBlock: chrome tab has no evaluateJavascript host=$host")
+            return
+        }
+        log("ReelsBlock: css inject chrome host=$host len=${js.length}")
         runCatching {
             if (m.parameterCount == 1) m.invoke(tab, js)
             else m.invoke(tab, js, null)
