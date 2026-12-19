@@ -2097,8 +2097,16 @@ internal object Engine {
     }
 
     private fun cssInjectIntoChromeTab(tab: Any, url: String) {
-        val host = CssFilterEngine.hostOf(url) ?: return
-        if (!CssFilterEngine.hasRulesFor(host)) return
+        log("ReelsBlock: css chrome enter url=$url")
+        val host = CssFilterEngine.hostOf(url)
+        if (host == null) {
+            log("ReelsBlock: css chrome no host")
+            return
+        }
+        if (!CssFilterEngine.hasRulesFor(host)) {
+            log("ReelsBlock: css chrome no rules host=$host")
+            return
+        }
         val js = CssFilterEngine.buildJs(host) ?: return
         val m = tab.javaClass.methods.firstOrNull {
             it.name == "evaluateJavascript" && it.parameterCount >= 1 &&
