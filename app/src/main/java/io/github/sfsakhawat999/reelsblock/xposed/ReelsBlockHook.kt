@@ -227,6 +227,22 @@ internal object Engine {
         "com.chromium.browser",
         "org.cromite.cromite",
         "org.bromite.bromite",
+        "com.android.chrome.beta",
+        "com.android.chrome.dev",
+        "com.android.chrome.canary",
+        "com.google.android.apps.chrome",
+        "com.opera.browser",
+        "com.opera.browser.beta",
+        "com.sec.android.app.sbrowser",
+        "com.sec.android.app.sbrowser.beta",
+        "com.yandex.browser",
+        "com.yandex.browser.beta",
+        "com.boatbrowser.free",
+        "com.boat.browser",
+        "com.quark.browser",
+        "com.aloha.browser",
+        "com.uc.browser.en",
+        "com.uc.browser",
     )
 
     /**
@@ -236,7 +252,26 @@ internal object Engine {
      * ordinary android.webkit.WebViewClient, so the module watches
      * WebViewClient navigations instead of Chromium's tab delegate.
      */
-    val WEBVIEW_BROWSER_PACKAGES = setOf(IDM_PACKAGE, IDM_PLUS_PACKAGE)
+    val WEBVIEW_BROWSER_PACKAGES = setOf(
+        IDM_PACKAGE,
+        IDM_PLUS_PACKAGE,
+        "com.duckduckgo.mobile.android",
+        "com.kgb.browser",
+        "com.kgb.browser.pro",
+        "com.ksmobile.cb",
+        "com.apusapps.browser",
+        "com.browser.browser",
+        "com.browser.intl",
+        "com.jaistudio.browser",
+        "mobi.mgeek.TunnyBrowser",
+        "com.puffin.browser",
+        "com.cloudmosa.puffinFree",
+        "com.opera.mini.native",
+        "com.qihoo.browser",
+        "com.qihoo.contents",
+        "com.tencent.mtt",
+        "com.tencent.mtt.intl",
+    )
 
     /** Firefox channels — GeckoView engine, hooked through the GeckoSession SDK. */
     val FIREFOX_PACKAGES = setOf(
@@ -253,6 +288,9 @@ internal object Engine {
         FIREFOX_REFERENCE_PACKAGE,
         FIREFOX_TV_PACKAGE,
         FIREFOX_FOCUS_TV_PACKAGE,
+
+        "org.mozilla.fenix.nightly",
+        "org.mozilla.reference.browser.nightly",
     )
 
     // -------- target model --------
